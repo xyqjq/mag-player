@@ -233,6 +233,71 @@ public final class Engine {
     }
 
     /** 网络模式、限速、并发数；默认「只走 tracker」，不主动开 DHT 做公网节点 */
+    /** 从订阅文本里挑出 tracker（每行一个或任意位置出现都行，兼容 JSON 里带引号的写法） */
+    public static java.util.List<String> extractTrackers(String text) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (text == null) return out;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(?i)(udp|https?|wss)://[^\\s\"'<>\\[\\],]+").matcher(text);
+        while (m.find()) {
+            String u = m.group().trim();
+            if (u.length() > 12 && (u.contains("/announce") || u.matches("(?i).*:[0-9]{2,5}.*"))) {
+                if (!out.contains(u)) out.add(u);
+            }
+        }
+        return out;
+    }
+
+    /** 拉一个纯文本/JSON 订阅地址 */
+    public static String fetchText(String url, int timeoutMs) throws Exception {
+        java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+        c.setConnectTimeout(timeoutMs);
+        c.setReadTimeout(timeoutMs);
+        c.setInstanceFollowRedirects(true);
+        c.setRequestProperty("User-Agent", "MagPlayer tracker-sub");
+        try {
+            int code = c.getResponseCode();
+            if (code < 200 || code >= 300) throw new java.io.IOException("HTTP " + code);
+            java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+            java.io.InputStream in = c.getInputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                bo.write(buf, 0, n);
+                if (bo.size() > 2_000_000) break;   // 订阅文件不会这么大，防呆
+            }
+            in.close();
+            return bo.toString("UTF-8");
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    /** 拉取订阅里的 tracker，合并进 bt_trackers；manual 时返回本次新增数量 */
+    public static int refreshTrackersFromSubs(Context c, boolean manual) {
+        android.content.SharedPreferences sp = Sync.prefs(c);
+        String subsRaw = sp.getString("tracker_subs", "").trim();
+        if (subsRaw.isEmpty()) return 0;
+        java.util.List<String> fresh = new java.util.ArrayList<>();
+        for (String u : subsRaw.split("[\\n,，\\s]+")) {
+            if (u == null || u.trim().isEmpty()) continue;
+            try {
+                fresh.addAll(extractTrackers(fetchText(u.trim(), 12000)));
+            } catch (Throwable e) {
+                Log.w("Engine", "订阅地址拉取失败：" + u + " -> " + e);
+            }
+        }
+        if (fresh.isEmpty()) return 0;
+        java.util.LinkedHashSet<String> all = new java.util.LinkedHashSet<>(customTrackers(c));
+        int before = all.size();
+        all.addAll(fresh);
+        sp.edit().putString("bt_trackers", TextUtils.join("\n", all))
+                .putLong("tracker_sub_last", System.currentTimeMillis()).apply();
+        int added = all.size() - before;
+        Log.i("Engine", "订阅更新 tracker：新增 " + added + " 个，共 " + all.size() + " 个");
+        return added;
+    }
+
     private void applyNetworkSettings(SessionManager s, com.frostwire.jlibtorrent.SettingsPack pack) {
         try {
             android.content.SharedPreferences sp = Sync.prefs(app);

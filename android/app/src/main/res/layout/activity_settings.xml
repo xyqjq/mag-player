@@ -421,6 +421,46 @@
         </LinearLayout>
 
         <TextView
+            android:id="@+id/btnTrackerSave"
+            style="@style/BtnPrimary"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:gravity="center"
+            android:text="保存 tracker 并立即生效" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="从订阅地址自动追加（每行一个链接，App 启动时每天更新一次）"
+            android:textColor="@color/dim"
+            android:textSize="13sp" />
+
+        <EditText
+            android:id="@+id/inTrackerSubs"
+            android:layout_width="match_parent"
+            android:layout_height="90dp"
+            android:layout_marginTop="6dp"
+            android:background="@drawable/bg_input"
+            android:gravity="top|start"
+            android:hint="https://example.com/trackers.txt"
+            android:inputType="textMultiLine"
+            android:padding="10dp"
+            android:textColor="@color/text"
+            android:textColorHint="@color/dim"
+            android:textSize="13sp" />
+
+        <TextView
+            android:id="@+id/btnTrackerSub"
+            style="@style/Btn"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:gravity="center"
+            android:text="从订阅地址更新 tracker" />
+
+        <TextView
             android:id="@+id/btnCheckUpdate"
             style="@style/Btn"
             android:layout_width="match_parent"

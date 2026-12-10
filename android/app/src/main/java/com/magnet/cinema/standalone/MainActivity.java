@@ -117,6 +117,18 @@ public class MainActivity extends AppCompatActivity {
         }
         Sync.autoSync(this);
         Updater.autoCheck(this);
+
+        // tracker 订阅：启动时若离上次更新超过 20 小时，后台拉一次（不打扰用户）
+        android.content.SharedPreferences sp = Sync.prefs(this);
+        if (!sp.getString("tracker_subs", "").trim().isEmpty()
+                && System.currentTimeMillis() - sp.getLong("tracker_sub_last", 0) > 20L * 3600 * 1000) {
+            new Thread(() -> {
+                try {
+                    Engine.refreshTrackersFromSubs(MainActivity.this, false);
+                } catch (Throwable ignored) {
+                }
+            }, "tracker-sub-auto").start();
+        }
         handleIntent(getIntent());
     }
 

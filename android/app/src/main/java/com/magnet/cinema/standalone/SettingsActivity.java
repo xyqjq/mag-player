@@ -28,7 +28,7 @@ public class SettingsActivity extends AppCompatActivity {
     private Switch swEnable;
     private Switch swSoftVideo;
     private Spinner spBtNet;
-    private EditText inMaxActive, inDownLimit, inUpLimit, inTrackers;
+    private EditText inMaxActive, inDownLimit, inUpLimit, inTrackers, inTrackerSubs;
     /** 与 Engine 里 bt_net 取值一一对应 */
     private static final String[] NET_MODES = {"public", "lan", "passive"};
     private CheckBox cbHistory, cbFavorites, cbSites;
@@ -52,6 +52,32 @@ public class SettingsActivity extends AppCompatActivity {
             for (String tr : Engine.allTrackers(this)) sb.append(tr).append('\n');
             inTrackers.setText(sb.toString().trim());
         });
+        inTrackerSubs = findViewById(R.id.inTrackerSubs);
+        inTrackerSubs.setText(Sync.prefs(this).getString("tracker_subs", ""));
+        findViewById(R.id.btnTrackerSub).setOnClickListener(v -> {
+            Sync.prefs(this).edit()
+                    .putString("tracker_subs", inTrackerSubs.getText().toString().trim()).apply();
+            Toast.makeText(this, "正在从订阅地址拉取…", Toast.LENGTH_SHORT).show();
+            new Thread(() -> {
+                int added = Engine.refreshTrackersFromSubs(this, true);
+                runOnUiThread(() -> {
+                    inTrackers.setText(android.text.TextUtils.join("\n", Engine.customTrackers(this)));
+                    Engine.get(this).applyCustomTrackersToAll();
+                    Toast.makeText(this, added > 0 ? "订阅更新完成，新增 " + added + " 个 tracker"
+                            : "没拉到新 tracker（检查地址或网络）", Toast.LENGTH_LONG).show();
+                });
+            }, "tracker-sub").start();
+        });
+
+        findViewById(R.id.btnTrackerSave).setOnClickListener(v -> {
+            Sync.prefs(this).edit()
+                    .putString("bt_trackers", inTrackers.getText().toString().trim()).apply();
+            int n = Engine.customTrackers(this).size();
+            Engine.get(this).applyCustomTrackersToAll();
+            Toast.makeText(this, n == 0 ? "已清空 tracker，新任务用内置列表"
+                    : "已保存 " + n + " 个 tracker，正在补到已有任务", Toast.LENGTH_SHORT).show();
+        });
+
         findViewById(R.id.btnTrackerPaste).setOnClickListener(v -> {
             android.content.ClipboardManager cm = (android.content.ClipboardManager)
                     getSystemService(android.content.Context.CLIPBOARD_SERVICE);
