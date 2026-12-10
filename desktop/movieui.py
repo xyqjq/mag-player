@@ -11,6 +11,8 @@ from PySide6.QtWidgets import (QDialog, QFileDialog, QFrame, QGridLayout, QHBoxL
                                QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
 from engine import human_size
+from disc import DiscError, DiscImage
+from media_formats import disc_filter, is_subtitle, video_filter
 
 PW, PH = 170, 254
 COLS = 5
@@ -169,12 +171,15 @@ class MovieLibraryDialog(QDialog):
         chips.addStretch(1)
         b_local = QPushButton("＋ 添加本地影片")
         b_local.clicked.connect(self.add_local)
+        b_disc = QPushButton("＋ 打开光盘镜像")
+        b_disc.clicked.connect(self.open_disc)
         b_fav = QPushButton("＋ 收藏磁力")
         b_fav.clicked.connect(self.add_magnet)
         b_ref = QPushButton("刷新")
         b_ref.setObjectName("ghost")
         b_ref.clicked.connect(self.refresh)
         chips.addWidget(b_local)
+        chips.addWidget(b_disc)
         chips.addWidget(b_fav)
         chips.addWidget(b_ref)
 
@@ -316,12 +321,13 @@ class MovieLibraryDialog(QDialog):
                 vp = self._video_path(item)
                 base = Path(vp).stem.lower()
                 for d in {Path(vp).parent, self.engine.dl_dir}:
-                    for p in Path(d).glob("*.srt"):
-                        if p.stem.lower().startswith(base):
+                    for p in Path(d).glob("*"):
+                        if is_subtitle(p) and p.stem.lower().startswith(base):
                             subs.append(str(p))
             except Exception:
                 pass
-            dlg = PlayerDialog(self.mpv_exe, title, url, sub_candidates=subs, parent=None)
+            dlg = PlayerDialog(self.mpv_exe, title, url, sub_candidates=subs,
+                               parent=None, settings=self.engine.cfg)
             dlg.setAttribute(Qt.WA_DeleteOnClose, True)
             owner = self.parent()
             if owner is not None and hasattr(owner, "players"):
@@ -333,7 +339,8 @@ class MovieLibraryDialog(QDialog):
         if not path or not Path(path).exists():
             QMessageBox.warning(self, "找不到文件", "这个文件已经不在原来的位置了。")
             return
-        dlg = PlayerDialog(self.mpv_exe, item.get("title") or Path(path).name, path, parent=None)
+        dlg = PlayerDialog(self.mpv_exe, item.get("title") or Path(path).name, path,
+                           parent=None, settings=self.engine.cfg)
         dlg.setAttribute(Qt.WA_DeleteOnClose, True)
         owner = self.parent()
         if owner is not None and hasattr(owner, "players"):
@@ -417,7 +424,7 @@ class MovieLibraryDialog(QDialog):
     def add_local(self):
         files, _ = QFileDialog.getOpenFileNames(
             self, "添加本地影片（可多选）", str(self.engine.dl_dir),
-            "视频 (*.mp4 *.mkv *.avi *.mov *.wmv *.flv *.ts *.m2ts *.webm *.rmvb *.m4v);;所有文件 (*.*)")
+            video_filter())
         n = 0
         for f in files or []:
             if self.lib.add_local(f):
@@ -425,6 +432,53 @@ class MovieLibraryDialog(QDialog):
         if n:
             self.tip.setText(f"已添加 {n} 部本地影片")
             self.refresh()
+
+    def open_disc(self):
+        """挂载 ISO/IMG，列出 BDMV/VIDEO_TS 标题，选一个播放；窗口关闭时卸载。"""
+        from player import PlayerDialog, mpv_missing_text
+
+        if not Path(self.mpv_exe).exists():
+            QMessageBox.warning(self, "缺少 mpv 播放内核", mpv_missing_text(self.mpv_exe))
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self, "打开光盘镜像（ISO/IMG）", str(self.engine.dl_dir), disc_filter())
+        if not path:
+            return
+        img = DiscImage(path)
+        try:
+            img.mount()
+            titles = img.titles()
+        except (DiscError, OSError, RuntimeError) as e:
+            img.unmount()
+            QMessageBox.warning(self, "无法打开光盘镜像", str(e))
+            return
+        if not titles:
+            img.unmount()
+            QMessageBox.information(self, "没有找到视频",
+                                    "镜像里没有 BDMV/STREAM/*.m2ts 或 VIDEO_TS/*.VOB。")
+            return
+        labels = [f"{t['name']}    {_fmt_size(t['size'])}" for t in titles]
+        label, ok = QInputDialog.getItem(self, "选择光盘标题", "这个镜像里有多个视频，选一个播放：",
+                                         labels, 0, False)
+        if not ok:
+            img.unmount()
+            return
+        t = titles[labels.index(label)]
+        try:
+            dlg = PlayerDialog(self.mpv_exe, t["name"], t["path"], parent=None,
+                               settings=self.engine.cfg, on_closed=img.unmount)
+        except Exception:
+            img.unmount()
+            raise
+        dlg.setAttribute(Qt.WA_DeleteOnClose, True)
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+        owner = self.parent()
+        if owner is not None and hasattr(owner, "players"):
+            owner.players.append(dlg)
+        else:
+            dlg._disc_keep = img
 
     def add_magnet(self):
         text, ok = QInputDialog.getText(self, "收藏磁力", "粘贴磁力链接（也可以先写片名）：")

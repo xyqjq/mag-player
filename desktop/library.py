@@ -16,10 +16,7 @@ import threading
 import time
 from pathlib import Path
 
-VIDEO_EXT = {
-    ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".ts", ".m2ts",
-    ".webm", ".mpg", ".mpeg", ".rmvb", ".m4v", ".3gp",
-}
+from media_formats import VIDEO_EXT
 
 _JUNK = re.compile(
     r"\b(2160p|1080p|1080i|720p|576p|480p|4k|8k|uhd|bluray|blu-ray|bdrip|brrip|webrip|web-dl|webdl|"

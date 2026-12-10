@@ -20,6 +20,8 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QGridLayout, QHB
                                QMessageBox, QProgressDialog, QPushButton, QSlider,
                                QVBoxLayout, QWidget)
 
+from media_formats import SUB_EXT as MEDIA_SUB_EXT, subtitle_filter
+
 TIME_RE = re.compile(r"(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})")
 
 IS_WIN = os.name == "nt"
@@ -259,7 +261,7 @@ class MpvWidget(QWidget):
     key_pressed = Signal(int)
     dropped = Signal(str)
 
-    def __init__(self, mpv_exe: str, parent=None, title: str = ""):
+    def __init__(self, mpv_exe: str, parent=None, title: str = "", settings=None):
         super().__init__(parent)
         self.embedded = IS_WIN or IS_MAC
         if IS_WIN:
@@ -269,6 +271,7 @@ class MpvWidget(QWidget):
         self.setAutoFillBackground(True)
         self.mpv_exe = mpv_exe
         self.title = title
+        self.settings = settings or {}
         self.proc = None
         self.ipc = None
         self.endpoint = None
@@ -280,7 +283,7 @@ class MpvWidget(QWidget):
         """macOS：libmpv 渲染进 QOpenGLWindow，音频/字幕/进度都走同一个句柄。"""
         try:
             from libmpv_player import MpvCore, MpvRenderWidget
-            core = MpvCore(self.title)
+            core = MpvCore(self.title, self.settings)
         except Exception as e:
             self.failed.emit("单窗口播放初始化失败：" + str(e))
             return False
@@ -314,6 +317,16 @@ class MpvWidget(QWidget):
             "--hwdec=auto-safe",
             "--cache=yes",
         ]
+        if self.settings.get("hdr_tone_mapping", True):
+            args += ["--tone-mapping=auto", "--hdr-compute-peak=yes",
+                     "--target-colorspace-hint=yes"]
+        else:
+            args += ["--tone-mapping=clip", "--hdr-compute-peak=no",
+                     "--target-colorspace-hint=no"]
+        if self.settings.get("audio_passthrough", False):
+            args.append("--audio-spdif=ac3,eac3,dts,dts-hd,truehd")
+        if self.settings.get("audio_exclusive", False):
+            args.append("--audio-exclusive=yes")
         if IS_WIN:
             args[1:1] = [f"--wid={int(self.winId())}", "--osc=no", "--osd-level=0",
                          "--input-default-bindings=no", "--input-vo-keyboard=no"]
@@ -444,15 +457,18 @@ class PlayerDialog(QDialog):
     translated = Signal(object, bool, str, str)
 
     def __init__(self, mpv_exe: str, title: str, url: str, sub_candidates=None,
-                 on_report=None, parent=None):
+                 on_report=None, parent=None, settings=None, on_closed=None):
         super().__init__(parent)
         self.setWindowTitle(title)
         self.resize(1100, 700)
         self.setAcceptDrops(True)
         self.on_report = on_report
+        self.on_closed = on_closed
+        self._closed = False
+        self.settings = settings or {}
         self.sub_path = ""
         self.sub_cues = []
-        self.video_widget = MpvWidget(mpv_exe, self, title=title)
+        self.video_widget = MpvWidget(mpv_exe, self, title=title, settings=self.settings)
         self.video_widget.failed.connect(self._on_fail)
 
         self.ctrl = QWidget()          # 控制条容器：全屏时整块隐藏
@@ -663,7 +679,7 @@ class PlayerDialog(QDialog):
             self.lbl_tip.setText("打开独立窗口失败：" + str(e))
 
     # ---------------- 拖入字幕
-    SUB_EXT = (".srt", ".vtt", ".ass", ".ssa")
+    SUB_EXT = tuple(sorted(MEDIA_SUB_EXT))
 
     def dragEnterEvent(self, e):
         md = e.mimeData()
@@ -962,7 +978,7 @@ class PlayerDialog(QDialog):
 
     def pick_subtitle(self):
         path, _ = QFileDialog.getOpenFileName(
-            self, "选择字幕文件", "", "字幕 (*.srt *.vtt *.ass *.ssa);;所有文件 (*.*)")
+            self, "选择字幕文件", "", subtitle_filter())
         if path:
             self.load_subtitle(path)
 
@@ -973,10 +989,39 @@ class PlayerDialog(QDialog):
         self.load_subtitle(self.sub_candidates[0])
 
     def load_subtitle(self, path):
-        self.sub_path = path
-        self.video_widget.ipc.command("sub-add", path, "select")
+        # VobSub 的 .sub 要和同名 .idx 一起用；用户/自动匹配选中 .sub 时
+        # 自动换成 .idx，避免 mpv 只拿到没有索引的图形数据。
+        p = Path(path)
+        if p.suffix.lower() == ".sub":
+            idx = p.with_suffix(".idx")
+            if idx.is_file():
+                p = idx
+        bitmap = (p.suffix.lower() in (".sup", ".idx")
+                  or (p.suffix.lower() == ".sub" and p.with_suffix(".idx").is_file()))
+        self.sub_path = str(p)
+        # 文件名和视频相同的时候，mpv 的 sub-auto 可能已经自动加载了同一份字幕；
+        # 这时直接切到已有轨道，避免字幕菜单里出现两条一样的。
+        already = False
         try:
-            raw = Path(path).read_bytes()
+            tracks = self.video_widget.ipc.get("track-list") or []
+            for t in tracks:
+                ext = t.get("external-filename")
+                if (t.get("type") == "sub" and ext
+                        and Path(ext).resolve() == p.resolve()):
+                    self.video_widget.ipc.set("sid", t.get("id"))
+                    already = True
+                    break
+        except Exception:
+            pass
+        if not already:
+            self.video_widget.ipc.command("sub-add", str(p), "select")
+        if bitmap:
+            self.sub_cues = []
+            suffix = "，已自动加载" if already else "，由 mpv 渲染"
+            self.lbl_tip.setText(f"图形字幕：{p.name}（PGS/VobSub{suffix}）")
+            return
+        try:
+            raw = p.read_bytes()
             for enc in ("utf-8-sig", "utf-8", "gbk", "big5"):
                 try:
                     txt = raw.decode(enc)
@@ -986,7 +1031,7 @@ class PlayerDialog(QDialog):
             self.sub_cues = parse_srt_text(txt)
         except Exception:
             self.sub_cues = []
-        self.lbl_tip.setText(f"字幕：{os.path.basename(path)}（{len(self.sub_cues)} 条）")
+        self.lbl_tip.setText(f"字幕：{p.name}（{len(self.sub_cues)} 条{'，已自动加载' if already else ''}）")
 
     def align_cue(self):
         """时间轴校对：把离当前画面最近的一句的起点对齐到现在"""
@@ -1097,6 +1142,12 @@ class PlayerDialog(QDialog):
             pass
         self.timer.stop()
         self.video_widget.stop()
+        if self.on_closed and not self._closed:
+            self._closed = True
+            try:
+                self.on_closed()
+            except Exception:
+                pass
         super().closeEvent(e)
 
 

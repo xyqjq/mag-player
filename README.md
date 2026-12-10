@@ -111,6 +111,23 @@ macOS 打包版的用户数据（播放记录、电影库、站点、封面、�
 `~/Library/Application Support/磁链影院/`，升级/重装不会丢；如果 `.app` 同级存在
 `data/` 目录，则优先用便携模式。Windows/Linux 仍保持 exe 同级 `data/`。
 
+### 格式、字幕与 HDR
+
+- 视频格式白名单统一在 `desktop/media_formats.py`：除常见 MP4/MKV/AVI/MOV/TS/WebM 外，还支持
+  VOB、M2TS/MTS、OGV、ASF、F4V、DIVX、RM、WMV、WTV、DVR-MS、MXF 等 27 种扩展名；电影库扫描、
+  文件对话框、种子文件识别、HTTP `Content-Type` 都走同一份名单。
+- 字幕：SRT/VTT/ASS/SSA 等文本字幕，以及 PGS(`.sup`)、VobSub(`.idx` + `.sub`) 图形字幕。
+  自动匹配会识别同名字幕；选中 VobSub 的 `.sub` 时会自动改用 `.idx`，图形字幕由 mpv 直接渲染，
+  不再显示“0 条”。
+- HDR：设置里「HDR 视频自动色调映射」默认开启，只对 PQ/HLG 片源生效（SDR 不受影响）；
+  「10bit 输出」是实验项，显卡/显示器不支持时自动回退 8bit。
+- 音频：「音频直通 DTS/TrueHD/AC3」和「音频独占」默认关闭，需要功放/接收机时再开。
+- ISO/IMG：电影库「＋ 打开光盘镜像」会挂载镜像并列出 `BDMV/STREAM/*.m2ts`、`VIDEO_TS/*.VOB`，
+  选一个标题播放，关闭播放器自动卸载。Linux 暂不自动挂载，请手动 mount 后拖视频进来。
+- Windows 可运行根目录的 `桌面端自检.bat`：依次跑 `--doctor`、`test_formats.py`、`test_play.py`；
+  `--doctor` 会检查 mpv 是否带 H.264/HEVC/AV1/VP9/MPEG-2/VC-1 和 AAC/AC3/EAC3/DTS/TrueHD/FLAC 解码器，
+  防止 mpv-lite 缺解码器。
+
 ### 打包成 .app / DMG
 
 ```bash
@@ -165,6 +182,14 @@ macOS 专用逻辑都按 `sys.platform == "darwin"` 分支，Windows 走原路�
 - 边下边播：本地 60 秒 6.7MB 种子、限速 250KB/s，播放 8 秒时下载进度 28%、画面已到 5.4 秒；
   拖到 38 秒后继续下载并接着播。全屏走 Qt 窗口全屏，控制条自动隐藏，Esc/双击退出。
   详细测试记录见本机 `reports/2026-12-10-2045-mac本机实测.md`（reports/ 按项目惯例不入库）。
+- 格式：`test_formats.py` 覆盖 27 种视频扩展名、12 种字幕扩展名、MIME、HTTP 206/416，全部通过；
+  VOB/OGV/ASF/M2TS/MXF 等不再被电影库漏掉。
+- 字幕：真实 VobSub 样片（`.idx`+`.sub`）和 PGS 样片（`.sup`）都能被 mpv 识别为 `dvd_subtitle`/`hdmv_pgs_subtitle`
+  并选中；`.sub` 会自动改用同名 `.idx`，重复的自动字幕轨会复用已有轨道。
+- HDR：HDR10（PQ/bt.2020）样片识别为 `gamma=pq`、`primaries=bt.2020`，开启色调映射时 `tone-mapping=auto`，
+  关闭时 `clip`；SDR 样片不受影响。10bit surface 在本机回退 8bit，播放正常。
+- 光盘：`hdiutil` 挂载测试 ISO 后能列出 `BDMV/STREAM/00001.m2ts` 并播放，关闭播放器后自动卸载。
+- Windows：`桌面端自检.bat` 依次跑环境体检、格式/Range 自检和播放冒烟；本次没有 Windows 实机，只做代码路径审查。
 
 ### 已知限制
 
@@ -174,6 +199,9 @@ macOS 专用逻辑都按 `sys.platform == "darwin"` 分支，Windows 走原路�
 - 首次运行时 macOS 可能弹「是否允许 python 接受传入网络连接」，允许后 BT 才能被外部 peer 连上。
 - 播放画面用 `QOpenGLWindow` 原生 surface 嵌入 Qt；不要改回 `QOpenGLWidget`（见上方合成 bug 说明）。
 - libmpv 未打进 `.app`，目标机器仍需 `brew install mpv`（会装 libmpv）。
+- 10bit 输出是否真正生效取决于显卡/显示器，本机 M1 Pro 请求 10bit 后驱动回退 8bit，播放不受影响。
+- 杜比视界（Dolby Vision）由 mpv/libplacebo 处理，未单独做 DV 样片验证；HDR10/HLG 已用 HDR10 样片验证。
+- Linux 的 ISO/IMG 需要手动挂载；自动挂载只有 macOS(`hdiutil`) 和 Windows(`Mount-DiskImage`)。
 
 ## 安卓版
 

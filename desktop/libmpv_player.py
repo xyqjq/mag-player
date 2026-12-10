@@ -16,6 +16,8 @@ from PySide6.QtGui import QOpenGLContext, QSurfaceFormat
 from PySide6.QtOpenGL import QOpenGLWindow
 from PySide6.QtWidgets import QWidget, QVBoxLayout
 
+from media_formats import SUB_EXT as MEDIA_SUB_EXT
+
 MPV_FORMAT_NONE = 0
 MPV_FORMAT_STRING = 1
 MPV_FORMAT_FLAG = 3
@@ -126,7 +128,7 @@ class MpvCore:
         cls._lib, cls._lib_path = lib, path
         return lib
 
-    def __init__(self, title: str = ""):
+    def __init__(self, title: str = "", settings: dict | None = None):
         self.lib = self.library()
         self.h = self.lib.mpv_create()
         if not self.h:
@@ -136,6 +138,8 @@ class MpvCore:
         self._started = False
         self._played = False
         self._lock = threading.RLock()
+        cfg = settings or {}
+        self.tenbit = bool(cfg.get("tenbit_output", False))
         opts = {
             "vo": "libmpv",
             "idle": "yes",
@@ -151,6 +155,20 @@ class MpvCore:
             "sub-border-size": "2.2",
             "sub-shadow-offset": "1",
         }
+        if cfg.get("hdr_tone_mapping", True):
+            # 只做“把 HDR 正确映射到当前显示器”的通用设置；SDR 片源不会因此
+            # 被强行切到 HDR。真正的 10bit/EDR 输出仍要显示器支持。
+            opts["tone-mapping"] = "auto"
+            opts["hdr-compute-peak"] = "yes"
+            opts["target-colorspace-hint"] = "yes"
+        else:
+            opts["tone-mapping"] = "clip"
+            opts["hdr-compute-peak"] = "no"
+            opts["target-colorspace-hint"] = "no"
+        if cfg.get("audio_passthrough", False):
+            opts["audio-spdif"] = "ac3,eac3,dts,dts-hd,truehd"
+        if cfg.get("audio_exclusive", False):
+            opts["audio-exclusive"] = "yes"
         for k, v in opts.items():
             self.lib.mpv_set_option_string(self.h, k.encode(), v.encode())
         rc = self.lib.mpv_initialize(self.h)
@@ -278,7 +296,7 @@ class _MpvGLWindow(QOpenGLWindow):
     key_pressed = Signal(int)
     dropped = Signal(str)
 
-    def __init__(self, core: MpvCore, parent=None):
+    def __init__(self, core: MpvCore, parent=None, tenbit: bool = False):
         super().__init__(parent)
         fmt = QSurfaceFormat()
         fmt.setVersion(3, 3)
@@ -286,7 +304,13 @@ class _MpvGLWindow(QOpenGLWindow):
         fmt.setDepthBufferSize(0)
         fmt.setStencilBufferSize(0)
         fmt.setSamples(0)
+        if tenbit:
+            # 请求 10bit surface；不支持时 Qt/驱动会回退到 8bit，不会崩溃。
+            fmt.setRedBufferSize(10)
+            fmt.setGreenBufferSize(10)
+            fmt.setBlueBufferSize(10)
         self.setFormat(fmt)
+        self.tenbit = tenbit
         self.core = core
         self.rc = c_void_p()
         self._cleaned = False
@@ -383,14 +407,14 @@ class _MpvGLWindow(QOpenGLWindow):
         super().mouseMoveEvent(e)
 
     def dragEnterEvent(self, e):
-        if any(u.toLocalFile().lower().endswith((".srt", ".vtt", ".ass", ".ssa"))
+        if any(u.toLocalFile().lower().endswith(tuple(MEDIA_SUB_EXT))
                for u in e.mimeData().urls()):
             e.acceptProposedAction()
 
     def dropEvent(self, e):
         for u in e.mimeData().urls():
             p = u.toLocalFile()
-            if p.lower().endswith((".srt", ".vtt", ".ass", ".ssa")):
+            if p.lower().endswith(tuple(MEDIA_SUB_EXT)):
                 self.dropped.emit(p)
                 e.acceptProposedAction()
                 return
@@ -421,7 +445,7 @@ class MpvRenderWidget(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
-        self.win = _MpvGLWindow(core)
+        self.win = _MpvGLWindow(core, tenbit=bool(getattr(core, "tenbit", False)))
         self.container = QWidget.createWindowContainer(self.win, self)
         self.container.setFocusPolicy(Qt.StrongFocus)
         lay.addWidget(self.container)

@@ -255,7 +255,7 @@ class Engine:
                 files.append({"index": i, "path": rel,
                               "name": os.path.basename(rel), "size": size,
                               "done": done, "video": ext in VIDEO_EXT,
-                              "sub": ext in SUB_EXT,
+                              "sub": ext in SUB_EXT, "disc": ext in DISC_EXT,
                               "complete": done >= size > 0})
         return {
             "key": key,

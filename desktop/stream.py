@@ -7,6 +7,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse
 
+from media_formats import mime_for
+
 RANGE_RE = re.compile(r"bytes=(\d*)-(\d*)")
 
 
@@ -51,7 +53,7 @@ class StreamServer:
                 key, idx, ti, fs, p = r
                 size = fs.file_size(idx)
                 self.send_response(200)
-                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Content-Type", mime_for(p))
                 self.send_header("Accept-Ranges", "bytes")
                 self.send_header("Content-Length", str(size))
                 self.end_headers()
@@ -67,22 +69,27 @@ class StreamServer:
                 rng = self.headers.get("Range")
                 partial = False
                 if rng:
-                    m = RANGE_RE.match(rng.strip())
-                    if m:
+                    m = RANGE_RE.fullmatch(rng.strip())
+                    if m and (m.group(1) or m.group(2)):
                         partial = True
                         if m.group(1):
                             start = int(m.group(1))
                             if m.group(2):
                                 end = min(int(m.group(2)), size - 1)
-                        elif m.group(2):
+                        else:
                             start = max(0, size - int(m.group(2)))
                             end = size - 1
-                if start >= size:
-                    self.send_error(416)
+                    elif m:
+                        partial = True  # bytes=- 没有区间，按非法处理
+                if size <= 0 or start >= size or end < start:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{max(size, 0)}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
                     return
                 length = end - start + 1
                 self.send_response(206 if partial else 200)
-                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Content-Type", mime_for(p))
                 self.send_header("Accept-Ranges", "bytes")
                 self.send_header("Content-Length", str(length))
                 if partial:

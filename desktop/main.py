@@ -16,7 +16,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QRect, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QLinearGradient, QPainter
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDialog,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
                                QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLabel,
                                QLineEdit, QMessageBox, QPushButton, QStyle,
                                QStyledItemDelegate, QTableWidget, QTableWidgetItem,
@@ -26,6 +26,7 @@ from engine import Engine, human_rate, human_size
 from history import History, sync_now
 from player import IS_WIN, MpvIPC, PlayerDialog
 from library import Library
+from media_formats import is_subtitle, subtitle_filter
 from movieui import MovieLibraryDialog
 from sites import SiteStore, clean_keyword, search_url
 from stream import StreamServer
@@ -1219,7 +1220,7 @@ class FilesDialog(QDialog):
             QMessageBox.information(self, "提示", "选一个视频文件再配字幕")
             return
         paths, _ = QFileDialog.getOpenFileNames(self, "选字幕文件", "",
-                                                "字幕 (*.srt *.vtt *.ass *.ssa)")
+                                                subtitle_filter())
         if not paths:
             return
         try:
@@ -1254,7 +1255,8 @@ class FilesDialog(QDialog):
             url = self.streamer.url(self.key, idx)
         subs = self._find_subs(path)
         dlg = PlayerDialog(str(MPV_EXE), f["name"], url, sub_candidates=subs,
-                           on_report=self._report(idx, f), parent=None)
+                           on_report=self._report(idx, f), parent=None,
+                           settings=self.engine.cfg)
         if not url.startswith("http"):
             dlg.lbl_tip.setText("本地文件直接播放")
         else:
@@ -1294,7 +1296,7 @@ class FilesDialog(QDialog):
         for d in {video.parent, self.engine.dl_dir}:
             try:
                 for p in Path(d).rglob("*"):
-                    if p.suffix.lower() in (".srt", ".vtt") and p.is_file():
+                    if is_subtitle(p) and p.is_file():
                         n = p.stem.lower()
                         if n.startswith(base) or (len(base) > 8 and base[:14] in n):
                             out.append(str(p))
@@ -1411,7 +1413,7 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.engine = engine
         self.setWindowTitle("设置")
-        self.resize(680, 480)
+        self.resize(680, 620)
         cfg = engine.cfg
 
         self.dir_edit = QLineEdit(str(engine.dl_dir))
@@ -1424,6 +1426,17 @@ class SettingsDialog(QDialog):
 
         self.down_limit = QLineEdit(str(cfg.get("max_download_rate", 0)))
         self.up_limit = QLineEdit(str(cfg.get("max_upload_rate", 0)))
+
+        self.chk_hdr = QCheckBox("HDR 视频自动色调映射（推荐）")
+        self.chk_hdr.setChecked(bool(cfg.get("hdr_tone_mapping", True)))
+        self.chk_hdr.setToolTip("把 HDR10/HLG 片源映射到当前显示器；SDR 片源不受影响")
+        self.chk_10bit = QCheckBox("10bit 输出（实验，需显示器和显卡支持）")
+        self.chk_10bit.setChecked(bool(cfg.get("tenbit_output", False)))
+        self.chk_10bit.setToolTip("失败时会自动回退到 8bit，不会影响播放")
+        self.chk_spdif = QCheckBox("音频直通 DTS/TrueHD/AC3（需要功放/接收机支持）")
+        self.chk_spdif.setChecked(bool(cfg.get("audio_passthrough", False)))
+        self.chk_exclusive = QCheckBox("音频独占（避免被其它程序抢占）")
+        self.chk_exclusive.setChecked(bool(cfg.get("audio_exclusive", False)))
 
         # 多设备同步：单独一页，跟截图里的结构一致
         self.sync_info = QLabel("")
@@ -1461,6 +1474,12 @@ class SettingsDialog(QDialog):
         lim.addWidget(QLabel("上传限速 KB/s"))
         lim.addWidget(self.up_limit)
         root.addLayout(lim)
+        root.addSpacing(10)
+        root.addWidget(QLabel("播放"))
+        root.addWidget(self.chk_hdr)
+        root.addWidget(self.chk_10bit)
+        root.addWidget(self.chk_spdif)
+        root.addWidget(self.chk_exclusive)
         root.addStretch(1)
         root.addLayout(bar)
 
@@ -1496,6 +1515,10 @@ class SettingsDialog(QDialog):
         except Exception:
             cfg["max_download_rate"] = 0
             cfg["max_upload_rate"] = 0
+        cfg["hdr_tone_mapping"] = bool(self.chk_hdr.isChecked())
+        cfg["tenbit_output"] = bool(self.chk_10bit.isChecked())
+        cfg["audio_passthrough"] = bool(self.chk_spdif.isChecked())
+        cfg["audio_exclusive"] = bool(self.chk_exclusive.isChecked())
         self.engine.save_cfg()
         try:
             new_dir.mkdir(parents=True, exist_ok=True)
@@ -1508,6 +1531,37 @@ def fmt_sec(sec) -> str:
     sec = max(0, int(sec or 0))
     h, m, s = sec // 3600, (sec % 3600) // 60, sec % 60
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+
+
+def mpv_codec_report(mpv_exe: Path) -> tuple[bool, list[str], list[str]]:
+    """读取 mpv 的 --vd=help / --ad=help，返回(命令成功, 缺视频, 缺音频)。
+
+    不依赖 mpv 的具体版本格式，只按 “名称 (别名) - 说明” 的首列取名字；
+    像 dca (dts) 这种别名也算 dts 可用。
+    """
+    want_v = ["h264", "hevc", "av1", "vp9", "mpeg2video", "vc1"]
+    want_a = ["aac", "ac3", "eac3", "dts", "truehd", "flac"]
+
+    def names(flag: str) -> set[str]:
+        r = subprocess.run([str(mpv_exe), flag], capture_output=True, text=True,
+                           timeout=10)
+        text = (r.stdout or "") + "\n" + (r.stderr or "")
+        out: set[str] = set()
+        for line in text.splitlines():
+            m = re.match(r"^\s{2,}([A-Za-z0-9_.-]+)(?:\s+\(([^)]*)\))?\s+-\s", line)
+            if not m:
+                continue
+            out.add(m.group(1).lower())
+            if m.group(2):
+                for alias in m.group(2).lower().split(","):
+                    out.add(alias.strip())
+        return out
+
+    try:
+        have_v, have_a = names("--vd=help"), names("--ad=help")
+    except Exception:
+        return False, [], []
+    return True, [x for x in want_v if x not in have_v], [x for x in want_a if x not in have_a]
 
 
 def doctor() -> int:
@@ -1562,6 +1616,20 @@ def doctor() -> int:
             print(f"mpv 版本  {first[0] if first else '?'}")
         except Exception as e:
             print(f"  x mpv 无法执行: {e}")
+            ok = False
+        try:
+            codec_ok, miss_v, miss_a = mpv_codec_report(MPV_EXE)
+            if not codec_ok:
+                print("解码器    无法读取 --vd=help/--ad=help（mpv 版本可能过旧）")
+                ok = False
+            elif miss_v or miss_a:
+                print("解码器    缺少：" + "、".join(miss_v + miss_a))
+                print("  x 请换完整版 mpv（mpv-lite 可能裁掉了这些解码器）")
+                ok = False
+            else:
+                print("解码器    H.264/HEVC/AV1/VP9/MPEG-2/VC-1 + AAC/AC3/EAC3/DTS/TrueHD/FLAC 完整")
+        except Exception as e:
+            print(f"解码器    检查失败: {e}")
             ok = False
     else:
         print("  x 没找到 mpv，" + ("请执行 brew install mpv" if sys.platform == "darwin"
