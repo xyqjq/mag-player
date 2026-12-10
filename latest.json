@@ -1,8 +1,8 @@
 {
-  "version": "2.5.1",
-  "apk": "https://gitee.com/xyqjq/mag-player/releases/download/v2.5.1/mag-player-2.5.1.apk",
-  "apk_backup": "https://github.com/xyqjq/mag-player/releases/download/v2.5.1/mag-player-2.5.1.apk",
-  "pc": "https://gitee.com/xyqjq/mag-player/releases/download/v2.5.1/mag-player-2.5.1-src.zip",
-  "pc_backup": "https://github.com/xyqjq/mag-player/releases/download/v2.5.1/mag-player-2.5.1-src.zip",
-  "notes": "2.5.1：更新检查改成 Gitee 主、GitHub 备——一边连不上自动换另一边，下载失败也会换备用地址再试。"
+  "version": "2.5.2",
+  "apk": "https://gitee.com/xyqjq/mag-player/releases/download/v2.5.2/mag-player-2.5.2.apk",
+  "apk_backup": "https://github.com/xyqjq/mag-player/releases/download/v2.5.2/mag-player-2.5.2.apk",
+  "pc": "https://gitee.com/xyqjq/mag-player/releases/download/v2.5.2/mag-player-2.5.2-src.zip",
+  "pc_backup": "https://github.com/xyqjq/mag-player/releases/download/v2.5.2/mag-player-2.5.2-src.zip",
+  "notes": "2.5.2：内置播放器打不开的 WMV/RMVB/VC-1 等老格式，可以一键切「兼容模式」（libvlc）继续看，进度照样记；安装包因此变大（60MB）。"
 }
