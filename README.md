@@ -159,20 +159,21 @@ macOS 专用逻辑都按 `sys.platform == "darwin"` 分支，Windows 走原路�
 ### 已验证
 
 - 主界面、电影库界面、中文字体、图标正常（`--shot`）。
-- 本地视频播放：进度、暂停、seek、字幕字号/位置/延迟都通过 IPC 生效（`test_mpv.py`、播放器实测）。
+- 本地视频播放：进度、暂停、seek、字幕字号/位置/延迟都通过 libmpv 直接生效（`test_play.py`、播放器实测）。
 - BT：真实磁力（Ubuntu 24.04 ISO）拿到元数据并下载；本地 HTTP 流 `Range` 返回 206，
   首字节 `CD001`，可跳到 200MB 处读到数据（`test_core.py`）。
 - 边下边播：本地 60 秒 6.7MB 种子、限速 250KB/s，播放 8 秒时下载进度 28%、画面已到 5.4 秒；
-  拖到 38 秒后继续下载并接着播。全屏按钮会让 mpv 全屏并最小化遥控器，退出全屏后自动恢复。
+  拖到 38 秒后继续下载并接着播。全屏走 Qt 窗口全屏，控制条自动隐藏，Esc/双击退出。
   详细测试记录见本机 `reports/2026-12-10-2045-mac本机实测.md`（reports/ 按项目惯例不入库）。
 
 ### 已知限制
 
 - `.app` 目前是 ad-hoc 签名，未公证；对外分发需要 Apple Developer 证书。
-- `dist/磁链影院.app` 放在 iCloud/Documents 下时，系统可能重新写入扩展属性，
-  导致本机 `codesign --verify` 报错；这是文件提供器行为，DMG 里的 app 不受影响。
+- 构建脚本只交付 `dist/磁链影院.dmg`，不把 `.app` 文件夹拷回 iCloud/Documents：文件提供器会
+  重新写入 `com.apple.FinderInfo`，导致 `codesign --verify` 报错；DMG 里的 app 不受影响。
 - 首次运行时 macOS 可能弹「是否允许 python 接受传入网络连接」，允许后 BT 才能被外部 peer 连上。
-- 播放窗口和 mpv 是两个窗口，无法像 Windows 那样把画面嵌进 Qt 界面（mpv 在 macOS 上的限制）。
+- 播放画面用 `QOpenGLWindow` 原生 surface 嵌入 Qt；不要改回 `QOpenGLWidget`（见上方合成 bug 说明）。
+- libmpv 未打进 `.app`，目标机器仍需 `brew install mpv`（会装 libmpv）。
 
 ## 安卓版
 
