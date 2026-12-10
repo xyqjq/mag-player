@@ -74,8 +74,13 @@ public class PlayerActivity extends AppCompatActivity {
     private boolean audioMutedFallback = false;   // 音轨解不了时已降级成无声播放
     private boolean audioProbed = false;
     private boolean videoProbed = false;
-    private boolean stallWarned = false;   // 播了几秒还没有画面：编码解不开
-    private long playbackStartAt = 0;
+    private boolean stallWarned = false;
+    private boolean locked = false;
+    private android.view.GestureDetector gd;
+    private long pressDownAt = 0;
+    private boolean speedBoostedIf = false;
+    private float savedSpeed = 1f;
+    private long playbackStartAt = 0;   // 播了几秒还没有画面：编码解不开
     private long lastFocus = 0;
     private long pendingResumeMs = 0;   // 上次看到哪儿了，READY 后跳过去
     private boolean resumedOnce = false;
@@ -148,6 +153,41 @@ public class PlayerActivity extends AppCompatActivity {
         findViewById(R.id.btnBack).setOnClickListener(v -> finish());
         findViewById(R.id.btnPanel).setOnClickListener(v ->
                 panel.setVisibility(panel.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE));
+
+        // P2-13：双击左右半屏快进/快退 10 秒；长按 2 倍速；锁屏键防误触
+        findViewById(R.id.btnLock).setOnClickListener(v -> setLocked(!locked));
+        gd = new android.view.GestureDetector(this,
+                new android.view.GestureDetector.SimpleOnGestureListener() {
+                    @Override
+                    public boolean onDown(android.view.MotionEvent e) {
+                        return true;
+                    }
+
+                    @Override
+                    public boolean onSingleTapConfirmed(android.view.MotionEvent e) {
+                        if (locked) {
+                            setLocked(false);
+                            return true;
+                        }
+                        return false;
+                    }
+
+                    @Override
+                    public boolean onDoubleTap(android.view.MotionEvent e) {
+                        if (locked || player == null) return false;
+                        boolean forward = e.getX() > playerView.getWidth() / 2f;
+                        try {
+                            long pos = player.getCurrentPosition();
+                            long dur = player.getDuration();
+                            long to = Math.max(0, pos + (forward ? 10000 : -10000));
+                            if (dur > 0) to = Math.min(to, dur - 1000);
+                            player.seekTo(to);
+                            toast(forward ? "快进 10 秒 → " + clock(to) : "← 快退 10 秒 " + clock(to));
+                        } catch (Throwable ignored) {
+                        }
+                        return true;
+                    }
+                });
         findViewById(R.id.btnClosePanel).setOnClickListener(v -> panel.setVisibility(View.GONE));
         findViewById(R.id.btnSub).setOnClickListener(v -> {
             try {
@@ -289,6 +329,45 @@ public class PlayerActivity extends AppCompatActivity {
         } catch (Throwable e) {
             return 0;
         }
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(android.view.MotionEvent ev) {
+        // 锁定状态：把触摸全吃掉，只有长按 0.6 秒才解锁，免得误触暂停/退出全屏
+        if (locked) {
+            int a = ev.getActionMasked();
+            if (a == android.view.MotionEvent.ACTION_DOWN) {
+                pressDownAt = System.currentTimeMillis();
+            } else if (a == android.view.MotionEvent.ACTION_UP) {
+                if (System.currentTimeMillis() - pressDownAt >= 600) {
+                    setLocked(false);
+                } else {
+                    toast("已锁定：长按画面 0.6 秒解锁");
+                }
+            }
+            return true;
+        }
+        // 手势要在最外层接：PlayerView 的控制条子 View 会先把事件吃掉
+        if (gd != null) {
+            gd.onTouchEvent(ev);
+            int a = ev.getActionMasked();
+            if (a == android.view.MotionEvent.ACTION_DOWN) {
+                h.postDelayed(boostSpeed, 480);
+            } else if (a == android.view.MotionEvent.ACTION_UP
+                    || a == android.view.MotionEvent.ACTION_CANCEL) {
+                h.removeCallbacks(boostSpeed);
+                if (speedBoostedIf) {
+                    speedBoostedIf = false;
+                    try {
+                        player.setPlaybackParameters(
+                                new androidx.media3.common.PlaybackParameters(savedSpeed));
+                    } catch (Throwable ignored) {
+                    }
+                    toast("恢复 " + savedSpeed + "×");
+                }
+            }
+        }
+        return super.dispatchTouchEvent(ev);
     }
 
     @Override
@@ -449,7 +528,9 @@ public class PlayerActivity extends AppCompatActivity {
 
             @Override
             public void onPlaybackStateChanged(int state) {
-                if (state == Player.STATE_READY) {
+                if (state == Player.STATE_ENDED) {
+                    onPlaybackEnded();
+                } else if (state == Player.STATE_READY) {
                     applyResume();
                     if (!autoSubTried) {
                         autoSubTried = true;
@@ -465,6 +546,49 @@ public class PlayerActivity extends AppCompatActivity {
                 maybeProbeVideo(tracks);
             }
         });
+    }
+
+    private boolean endedHandled = false;
+
+    /** 播完了：存进度、提示，能续下一集就续 */
+    private void onPlaybackEnded() {
+        if (endedHandled) return;
+        endedHandled = true;
+        try {
+            report();
+        } catch (Throwable ignored) {
+        }
+        if (task == null) {
+            toast("播放结束");
+            return;
+        }
+        Engine.get(this).nextVideo(task, idx, next -> {
+            if (next == null) {
+                toast("播放结束");
+                return;
+            }
+            if (Sync.prefs(this).getBoolean("auto_next", true)) {
+                toast("播放结束，3 秒后播下一集：" + next.name);
+                h.postDelayed(() -> {
+                    if (!isFinishing() && !isDestroyed()) playEpisode(next.idx);
+                }, 3000);
+            } else {
+                new android.app.AlertDialog.Builder(this)
+                        .setMessage("这一集播完了。下一个视频是：\n" + next.name)
+                        .setPositiveButton("继续播放", (d, w) -> playEpisode(next.idx))
+                        .setNegativeButton("先不", null)
+                        .show();
+            }
+        });
+    }
+
+    /** 换一集：直接重启播放页，索引交给它自己处理 */
+    private void playEpisode(int nextIdx) {
+        Intent it = new Intent(this, PlayerActivity.class);
+        it.putExtra("hash", task.hash);
+        it.putExtra("idx", nextIdx);
+        startActivity(it);
+        finish();
     }
 
     /** 边下边播：数据还没到位就等一会儿从原位置续上 */
@@ -769,6 +893,36 @@ public class PlayerActivity extends AppCompatActivity {
         toast("正在等后面的数据，下载中…");
     }
 
+    private final Runnable boostSpeed = new Runnable() {
+        @Override
+        public void run() {
+            if (locked || player == null) return;
+            try {
+                if (!speedBoostedIf) {
+                    savedSpeed = player.getPlaybackParameters().speed;
+                    speedBoostedIf = true;
+                    player.setPlaybackParameters(new androidx.media3.common.PlaybackParameters(2f));
+                    toast("长按 2× 速，松手恢复");
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    };
+
+    private void setLocked(boolean on) {
+        locked = on;
+        if (on) {
+            panel.setVisibility(android.view.View.GONE);
+            playerView.setUseController(false);
+            findViewById(R.id.topBar).setVisibility(android.view.View.GONE);
+            toast("已锁定：长按画面 0.6 秒解锁");
+        } else {
+            playerView.setUseController(true);
+            findViewById(R.id.topBar).setVisibility(android.view.View.VISIBLE);
+            toast("已解锁");
+        }
+    }
+
     private void maybeWarnStall() {
         if (stallWarned || playbackStartAt <= 0 || player == null) return;
         if (System.currentTimeMillis() - playbackStartAt < 4500) return;
@@ -1033,12 +1187,7 @@ public class PlayerActivity extends AppCompatActivity {
                         .append(srtTime(c.start)).append(" --> ").append(srtTime(c.end)).append("\r\n")
                         .append(c.text == null ? "" : c.text).append("\r\n\r\n");
             }
-            java.io.FileOutputStream fo = new java.io.FileOutputStream(out);
-            try {
-                fo.write(sb.toString().getBytes(Charset.forName("UTF-8")));
-            } finally {
-                fo.close();
-            }
+            IoUtil.writeTextAtomic(out, sb.toString());
             toast("已存为同名字幕 " + out.getName() + "，下次打开自动挂上");
         } catch (Throwable e) {
             toast("保存字幕失败：" + e.getMessage());

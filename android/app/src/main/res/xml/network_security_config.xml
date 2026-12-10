@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  默认沿用原来的行为（用户自己填的影视站 / 自建 WebDAV 常常是 http），
+  但「更新源、云同步、代码托管」这些我们自己可控的域名一律只走 https，防止被中间人换包。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">gitee.com</domain>
+        <domain includeSubdomains="true">github.com</domain>
+        <domain includeSubdomains="true">githubusercontent.com</domain>
+        <domain includeSubdomains="true">jianguoyun.com</domain>
+    </domain-config>
+</network-security-config>

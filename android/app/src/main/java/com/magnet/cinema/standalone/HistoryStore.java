@@ -101,8 +101,8 @@ public final class HistoryStore {
         items.clear();
         try {
             if (!file.exists()) return;
-            String s = IoUtil.readText(file);
-            if (s == null) return;
+            String s = IoUtil.readJsonWithBackup(file);
+            if (s == null || s.trim().isEmpty()) return;
             Object o = s.trim().startsWith("{") ? new JSONObject(s).opt("items") : new JSONArray(s);
             JSONArray arr = o instanceof JSONArray ? (JSONArray) o : new JSONArray();
             for (int i = 0; i < arr.length(); i++) {
@@ -121,9 +121,7 @@ public final class HistoryStore {
             JSONArray arr = new JSONArray();
             for (Item it : items) arr.put(it.toJson());
             root.put("items", arr);
-            FileOutputStream fo = new FileOutputStream(file);
-            fo.write(root.toString().getBytes(StandardCharsets.UTF_8));
-            fo.close();
+            IoUtil.writeTextAtomic(file, root.toString());
         } catch (Throwable e) {
             Log.w("HistoryStore", "保存失败 " + e);
         }

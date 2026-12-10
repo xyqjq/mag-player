@@ -55,6 +55,20 @@
             android:layout_weight="1" />
 
         <TextView
+            android:id="@+id/btnLock"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginRight="8dp"
+            android:background="#99000000"
+            android:paddingLeft="14dp"
+            android:paddingRight="14dp"
+            android:paddingTop="8dp"
+            android:paddingBottom="8dp"
+            android:text="🔒 锁定"
+            android:textColor="#FFFFFFFF"
+            android:textSize="12sp" />
+
+        <TextView
             android:id="@+id/btnFs"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"

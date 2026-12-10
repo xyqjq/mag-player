@@ -76,6 +76,60 @@ public class LibraryActivity extends AppCompatActivity {
             return true;
         });
         load();
+        askMediaPermissionIfNeeded();
+    }
+
+    // ---------- 存储权限：没授权就引导，别让用户看着空列表发愣 ----------
+
+    private boolean hasMediaPerm() {
+        if (android.os.Build.VERSION.SDK_INT < 33) {
+            return checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        }
+        return checkSelfPermission("android.permission.READ_MEDIA_VIDEO")
+                == android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void askMediaPermissionIfNeeded() {
+        if (hasMediaPerm()) return;
+        if (Sync.prefs(this).getBoolean("media_perm_asked", false)) {
+            // 已经问过一次了，只在空列表上提示，不反复弹
+            return;
+        }
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("电影库需要读取视频")
+                .setMessage("要扫到手机里的片子，需要「照片和视频」权限。只读取视频文件，不会上传。")
+                .setPositiveButton("去授权", (d, w) -> request())
+                .setNegativeButton("以后再说", null)
+                .show();
+        Sync.prefs(this).edit().putBoolean("media_perm_asked", true).apply();
+    }
+
+    private void request() {
+        String[] perms = android.os.Build.VERSION.SDK_INT < 33
+                ? new String[]{android.Manifest.permission.READ_EXTERNAL_STORAGE}
+                : new String[]{"android.permission.READ_MEDIA_VIDEO", "android.permission.READ_MEDIA_AUDIO"};
+        requestPermissions(perms, 21);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] perms, int[] granted) {
+        super.onRequestPermissionsResult(code, perms, granted);
+        if (code != 21) return;
+        boolean ok = granted.length > 0;
+        for (int g : granted) if (g != android.content.pm.PackageManager.PERMISSION_GRANTED) ok = false;
+        if (ok) {
+            load();
+            toast("已授权，正在扫描本地视频");
+        } else {
+            toast("没授权就扫不到本地视频；想开的话去系统设置里给「磁影」开权限");
+            try {
+                startActivity(new android.content.Intent(
+                        android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.parse("package:" + getPackageName())));
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     private void pick() {
@@ -116,6 +170,12 @@ public class LibraryActivity extends AppCompatActivity {
         }
         adapter.notifyDataSetChanged();
         empty.setVisibility(shown.isEmpty() ? View.VISIBLE : View.GONE);
+        if (shown.isEmpty() && !hasMediaPerm()) {
+            empty.setText("还没有读取视频的权限\n点这里去授权，授权后会自动扫描");
+            empty.setOnClickListener(v -> request());
+        } else {
+            empty.setOnClickListener(null);
+        }
         grid.setVisibility(shown.isEmpty() ? View.GONE : View.VISIBLE);
         sub.setText(String.format(Locale.ROOT, "共 %d 部 · 已下载 %d 部 · 收藏 %d 部",
                 all.size(), count(true), count(false)));

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 云备份/设备迁移时排除加密后的密码文件（换了设备密钥就解不开，也没必要带走） -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="magnet_secure.xml" />
+    <exclude domain="sharedpref" path="magnet_secure_fallback.xml" />
+</full-backup-content>

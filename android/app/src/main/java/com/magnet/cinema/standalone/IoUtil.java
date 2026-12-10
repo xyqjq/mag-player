@@ -144,19 +144,100 @@ public final class IoUtil {
         }
     }
 
+    /** 写文本。原子写：先写 .tmp 并 fsync，再把旧文件挪成 .bak，最后改名覆盖。 */
     public static boolean writeText(File f, String s) {
-        FileOutputStream fo = null;
+        return writeTextAtomic(f, s);
+    }
+
+    /** 断电/并发写崩了也不会留下半截文件；旧版本保留成 .bak 供恢复 */
+    public static boolean writeTextAtomic(File f, String s) {
+        if (f == null) return false;
+        File dir = f.getParentFile();
+        if (dir != null && !dir.exists()) dir.mkdirs();
+        File tmp = new File(dir, f.getName() + ".tmp");
+        File bak = new File(dir, f.getName() + ".bak");
         try {
-            fo = new FileOutputStream(f);
-            fo.write(s.getBytes(StandardCharsets.UTF_8));
-            return true;
+            byte[] data = s.getBytes(StandardCharsets.UTF_8);
+            FileOutputStream fo = new FileOutputStream(tmp);
+            try {
+                fo.write(data);
+                fo.flush();
+                fo.getFD().sync();
+            } finally {
+                fo.close();
+            }
+            if (tmp.length() != data.length) return false;
+            if (f.exists()) {
+                if (bak.exists()) bak.delete();
+                if (!f.renameTo(bak)) {
+                    copyFile(f, bak);
+                }
+            }
+            if (tmp.renameTo(f)) return true;
+            copyFile(tmp, f);
+            tmp.delete();
+            return f.length() == data.length;
         } catch (Throwable e) {
             return false;
         } finally {
+            if (tmp.exists()) tmp.delete();
+        }
+    }
+
+    /** 读 JSON 文件；主文件读不出来或已经不是合法 JSON（被截断）就退回 .bak 并恢复 */
+    public static String readJsonWithBackup(File f) {
+        if (f == null) return null;
+        String s = readTextOrNull(f);
+        if (isJson(s)) return s;
+        File bak = new File(f.getParentFile(), f.getName() + ".bak");
+        String b = readTextOrNull(bak);
+        if (isJson(b)) {
+            // 顺手把好的备份恢复成主文件
+            writeTextAtomic(f, b);
+            return b;
+        }
+        return s;
+    }
+
+    private static boolean isJson(String s) {
+        if (s == null) return false;
+        String t = s.trim();
+        if (t.isEmpty()) return false;
+        try {
+            if (t.startsWith("{")) new org.json.JSONObject(t);
+            else new org.json.JSONArray(t);
+            return true;
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
+    private static String readTextOrNull(File f) {
+        if (f == null || !f.isFile()) return null;
+        try {
+            byte[] d = readBytes(f);
+            if (d == null || d.length == 0) return null;
+            return new String(d, StandardCharsets.UTF_8);
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    private static void copyFile(File from, File to) throws Exception {
+        java.io.InputStream in = new java.io.FileInputStream(from);
+        try {
+            FileOutputStream out = new FileOutputStream(to);
             try {
-                if (fo != null) fo.close();
-            } catch (Exception ignored) {
+                byte[] buf = new byte[64 * 1024];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                out.flush();
+                out.getFD().sync();
+            } finally {
+                out.close();
             }
+        } finally {
+            in.close();
         }
     }
 

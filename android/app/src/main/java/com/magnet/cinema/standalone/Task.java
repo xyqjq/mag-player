@@ -12,6 +12,9 @@ public class Task {
     public String hash = "";
     public long added;
     public boolean paused;
+    /** 每个文件的下载优先级（Priority.swig()，-1=没设置）；用来记住「只下这一集」这类选择 */
+    public int[] filePrio;
+    public transient boolean prioApplied;
 
     public String title() {
         if (!TextUtils.isEmpty(name)) return name;
@@ -28,6 +31,11 @@ public class Task {
             o.put("hash", hash == null ? "" : hash);
             o.put("added", added);
             o.put("paused", paused);
+            if (filePrio != null && filePrio.length > 0) {
+                org.json.JSONArray a = new org.json.JSONArray();
+                for (int p : filePrio) a.put(p);
+                o.put("prio", a);
+            }
             return o;
         } catch (Exception e) {
             return new JSONObject();
@@ -43,6 +51,12 @@ public class Task {
         t.hash = o.optString("hash", "");
         t.added = o.optLong("added", 0);
         t.paused = o.optBoolean("paused", false);
+        org.json.JSONArray pa = o.optJSONArray("prio");
+        if (pa != null && pa.length() > 0) {
+            int[] arr = new int[pa.length()];
+            for (int i = 0; i < arr.length; i++) arr[i] = pa.optInt(i, -1);
+            t.filePrio = arr;
+        }
         return t;
     }
 }

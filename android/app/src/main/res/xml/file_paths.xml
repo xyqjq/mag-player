@@ -2,5 +2,7 @@
 <paths>
     <!-- 自更新下载的安装包放在 App 私有外部目录 update/ 下 -->
     <external-files-path name="update" path="update/" />
+    <!-- P1-7 导出的备份文件 -->
+    <external-files-path name="export" path="export/" />
     <cache-path name="cache" path="." />
 </paths>

@@ -115,6 +115,7 @@ public final class Updater {
                 String server = j.optString("version", "");
                 String apk = j.optString("apk", "");
                 String backup = j.optString("apk_backup", "");
+                String sha = j.optString("apk_sha256", "").trim();
                 String notes = j.optString("notes", "");
                 android.util.Log.i("Updater", "更新清单来自 " + host(usedUrl) + "，服务器版本 " + server);
                 if (!newer(server, version(a))) {
@@ -125,7 +126,7 @@ public final class Updater {
                         .setTitle("发现新版本 " + server)
                         .setMessage((notes.isEmpty() ? "有新版本可用。" : notes)
                                 + "\n\n当前版本 " + version(a) + " → " + server)
-                        .setPositiveButton("下载并安装", (d, w) -> downloadAndInstall(a, apk, backup, server))
+                        .setPositiveButton("下载并安装", (d, w) -> downloadAndInstall(a, apk, backup, server, sha))
                         .setNegativeButton("以后再说", null)
                         .show();
             });
@@ -133,7 +134,8 @@ public final class Updater {
     }
 
     /** 先下主源，主源失败自动换 apk_backup（GitHub）再下一次 */
-    private static void downloadAndInstall(Activity a, String apkUrl, String backupUrl, String ver) {
+    private static void downloadAndInstall(Activity a, String apkUrl, String backupUrl,
+                                      String ver, String sha256) {
         final AlertDialog dlg = new AlertDialog.Builder(a)
                 .setTitle("正在下载 " + ver)
                 .setMessage("0%")
@@ -177,6 +179,13 @@ public final class Updater {
                         }
                     }
                     if (target.length() <= 0) throw new RuntimeException("下载到 0 字节");
+                    if (sha256 != null && !sha256.isEmpty()) {
+                        String got = sha256Of(target);
+                        if (!sha256.equalsIgnoreCase(got)) {
+                            target.delete();
+                            throw new RuntimeException("校验不一致（" + got + "）");
+                        }
+                    }
                     out = target;
                     err = null;
                 } catch (Throwable e) {
@@ -287,5 +296,19 @@ public final class Updater {
 
     private static String shortMsg(String s) {
         return s.length() > 80 ? s.substring(0, 80) : s;
+    }
+
+    private static String sha256Of(File f) {
+        try (java.io.InputStream in = new java.io.FileInputStream(f)) {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+            StringBuilder sb = new StringBuilder();
+            for (byte b : md.digest()) sb.append(String.format("%02x", b));
+            return sb.toString();
+        } catch (Throwable e) {
+            return "";
+        }
     }
 }

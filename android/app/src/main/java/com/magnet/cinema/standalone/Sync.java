@@ -32,6 +32,49 @@ public final class Sync {
         return c.getSharedPreferences("magnet_cinema", Context.MODE_PRIVATE);
     }
 
+    /** WebDAV 密码单独放加密的 SharedPreferences（AES-256-GCM，密钥在系统 Keystore 里） */
+    private static SharedPreferences securePrefs(Context c) {
+        try {
+            androidx.security.crypto.MasterKey key =
+                    new androidx.security.crypto.MasterKey.Builder(c)
+                            .setKeyScheme(androidx.security.crypto.MasterKey.KeyScheme.AES256_GCM)
+                            .build();
+            return androidx.security.crypto.EncryptedSharedPreferences.create(
+                    c, "magnet_secure", key,
+                    androidx.security.crypto.EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                    androidx.security.crypto.EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM);
+        } catch (Throwable e) {
+            // Keystore 在少数设备上会坏：退回普通 prefs，至少功能还能用
+            return c.getSharedPreferences("magnet_secure_fallback", Context.MODE_PRIVATE);
+        }
+    }
+
+    /** 读密码；老版本明文存在 magnet_cinema 里的，顺手迁移过去并删掉明文 */
+    public static String getPassword(Context c) {
+        try {
+            SharedPreferences sec = securePrefs(c);
+            String v = sec.getString(K_PASS, "");
+            if (!TextUtils.isEmpty(v)) return v;
+            String old = prefs(c).getString(K_PASS, "");
+            if (!TextUtils.isEmpty(old)) {
+                sec.edit().putString(K_PASS, old).apply();
+                prefs(c).edit().remove(K_PASS).apply();
+            }
+            return old;
+        } catch (Throwable e) {
+            return prefs(c).getString(K_PASS, "");
+        }
+    }
+
+    public static void setPassword(Context c, String v) {
+        try {
+            securePrefs(c).edit().putString(K_PASS, v == null ? "" : v).apply();
+            prefs(c).edit().remove(K_PASS).apply();
+        } catch (Throwable e) {
+            prefs(c).edit().putString(K_PASS, v == null ? "" : v).apply();
+        }
+    }
+
     public static boolean configured(Context c) {
         return !TextUtils.isEmpty(prefs(c).getString(K_USER, ""));
     }
@@ -82,7 +125,7 @@ public final class Sync {
         SharedPreferences sp = prefs(app);
         String base = baseUrl(app);
         String user = sp.getString(K_USER, "");
-        String pass = sp.getString(K_PASS, "");
+        String pass = getPassword(app);
         if (TextUtils.isEmpty(user)) {
             throw new IllegalStateException("还没填账号（坚果云邮箱）");
         }

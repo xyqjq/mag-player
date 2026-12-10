@@ -3,12 +3,21 @@ package com.magnet.cinema.standalone;
 import android.app.AlertDialog;
 import android.os.Bundle;
 import android.widget.CheckBox;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
 import android.widget.EditText;
+import android.widget.Spinner;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.appcompat.app.AppCompatActivity;
+
+import java.io.File;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+import android.text.TextUtils;
 
 import org.json.JSONObject;
 
@@ -18,6 +27,10 @@ public class SettingsActivity extends AppCompatActivity {
     private EditText inServer, inUser, inPass;
     private Switch swEnable;
     private Switch swSoftVideo;
+    private Spinner spBtNet;
+    private EditText inMaxActive, inDownLimit, inUpLimit;
+    /** 与 Engine 里 bt_net 取值一一对应 */
+    private static final String[] NET_MODES = {"public", "lan", "passive"};
     private CheckBox cbHistory, cbFavorites, cbSites;
     private TextView syncState, dir;
 
@@ -31,6 +44,22 @@ public class SettingsActivity extends AppCompatActivity {
         swEnable = findViewById(R.id.swEnable);
         swSoftVideo = findViewById(R.id.swSoftVideo);
         swSoftVideo.setChecked(Sync.prefs(this).getBoolean("soft_video", true));
+        inMaxActive = findViewById(R.id.inMaxActive);
+        inDownLimit = findViewById(R.id.inDownLimit);
+        inUpLimit = findViewById(R.id.inUpLimit);
+        spBtNet = findViewById(R.id.spBtNet);
+        ArrayAdapter<String> netAdapter = new ArrayAdapter<>(this,
+                android.R.layout.simple_spinner_item,
+                new String[]{"公开", "常规", "被动"});
+        netAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spBtNet.setAdapter(netAdapter);
+        String mode = Sync.prefs(this).getString("bt_net", "lan");
+        for (int i = 0; i < NET_MODES.length; i++) {
+            if (NET_MODES[i].equals(mode)) spBtNet.setSelection(i);
+        }
+        inMaxActive.setText(String.valueOf(Sync.prefs(this).getInt("bt_max_active", 3)));
+        inDownLimit.setText(String.valueOf(Sync.prefs(this).getInt("bt_dl_limit", 0)));
+        inUpLimit.setText(String.valueOf(Sync.prefs(this).getInt("bt_ul_limit", 0)));
         cbHistory = findViewById(R.id.cbHistory);
         cbFavorites = findViewById(R.id.cbFavorites);
         cbSites = findViewById(R.id.cbSites);
@@ -60,6 +89,8 @@ public class SettingsActivity extends AppCompatActivity {
                         .setPositiveButton("知道了", null)
                         .show());
         findViewById(R.id.btnCheckUpdate).setOnClickListener(v -> Updater.check(this, true));
+
+        findViewById(R.id.btnExport).setOnClickListener(v -> exportBackup());
         ((TextView) findViewById(R.id.tvVersion)).setText(
                 "磁链影院 安卓独立版 v" + Updater.version(this) + " · 本机解析磁力，不依赖电脑");
         findViewById(R.id.btnTour).setOnClickListener(v -> {
@@ -74,15 +105,25 @@ public class SettingsActivity extends AppCompatActivity {
                                 + "• 一直 0 个连接？多半是资源太冷门或运营商挡住了 BT，换热门种子试试。\n"
                                 + "• 字幕支持 .srt / .vtt；.ass 特效字幕会解析成纯文本，特效无法还原。\n"
                                 + "• 播放卡顿/花屏：手机解码器不支持该编码（HEVC 10bit、DTS 音轨常见），换个文件即可。\n"
-                                + "• 多设备同步：坚果云要用「应用密码」，不要用登录密码；PC 端填同一个地址和账号即可互通。")
+                                + "• 多设备同步：坚果云要用「应用密码」，不要用登录密码；PC 端填同一个地址和账号即可互通。\n\n"
+                                + "免责声明：本 App 只提供 BT / 磁力协议的工具能力，不提供、不存储、不传播任何影视内容。\n"
+                                + "你添加的链接来自你自己，下载和观看行为由你负责，请遵守当地法律和版权规定。")
                         .setPositiveButton("知道了", null)
+                        .setNeutralButton("崩溃日志", (d, w) -> {
+                            String log = CrashLog.read(this);
+                            new AlertDialog.Builder(this)
+                                    .setTitle("最近一次崩溃")
+                                    .setMessage(log == null ? "没有崩溃记录，挺好。" : log)
+                                    .setPositiveButton("关闭", null)
+                                    .show();
+                        })
                         .show());
     }
 
     private void load() {
         inServer.setText(Sync.prefs(this).getString(Sync.K_URL, Sync.DEFAULT_URL));
         inUser.setText(Sync.prefs(this).getString(Sync.K_USER, ""));
-        inPass.setText(Sync.prefs(this).getString(Sync.K_PASS, ""));
+        inPass.setText(Sync.getPassword(this));
         swEnable.setChecked(Sync.enabled(this));
         JSONObject items = items();
         cbHistory.setChecked(items.optBoolean("history", true));
@@ -114,12 +155,31 @@ public class SettingsActivity extends AppCompatActivity {
         Sync.prefs(this).edit()
                 .putString(Sync.K_URL, inServer.getText().toString().trim())
                 .putString(Sync.K_USER, inUser.getText().toString().trim())
-                .putString(Sync.K_PASS, inPass.getText().toString())
                 .putBoolean(Sync.K_ENABLED, swEnable.isChecked())
                 .putBoolean("soft_video", swSoftVideo.isChecked())
+                .putString("bt_net", NET_MODES[Math.max(0, spBtNet.getSelectedItemPosition())])
+                .putInt("bt_max_active", clamp(num(inMaxActive, 3), 1, 10))
+                .putInt("bt_dl_limit", clamp(num(inDownLimit, 0), 0, 200000))
+                .putInt("bt_ul_limit", clamp(num(inUpLimit, 0), 0, 200000))
                 .putString(Sync.K_ITEMS, items.toString())
                 .apply();
+        // 密码单独走加密存储，不再明文写进偏好文件
+        Sync.setPassword(this, inPass.getText().toString());
+        Engine.get(this).reloadNetwork();
         Toast.makeText(this, "已保存", Toast.LENGTH_SHORT).show();
+    }
+
+    private static int num(EditText e, int def) {
+        try {
+            String t = e.getText().toString().trim();
+            return t.isEmpty() ? def : Integer.parseInt(t);
+        } catch (Throwable ignored) {
+            return def;
+        }
+    }
+
+    private static int clamp(int v, int lo, int hi) {
+        return Math.max(lo, Math.min(hi, v));
     }
 
     private void doSync(String only) {
@@ -137,5 +197,40 @@ public class SettingsActivity extends AppCompatActivity {
             syncState.setText(msg);
             Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
         }), only);
+    }
+
+    /** P1-7：把任务、观看记录、收藏打包成一个 JSON，写到导出目录并分享出去 */
+    private void exportBackup() {
+        try {
+            JSONObject root = new JSONObject();
+            root.put("app", "mag-player");
+            root.put("version", Updater.version(this));
+            root.put("exported_at", System.currentTimeMillis());
+            root.put("tasks", new JSONObject(IoUtil.readText(new File(getFilesDir(), "tasks.json"))));
+            root.put("history", new JSONObject(IoUtil.readText(new File(getFilesDir(), "history.json"))));
+            String sites = Sync.prefs(this).getString("sites_json", "");
+            if (!TextUtils.isEmpty(sites)) {
+                try {
+                    root.put("sites", new JSONObject(sites));
+                } catch (Throwable ignored) {
+                }
+            }
+            File dir = new File(getExternalFilesDir(null), "export");
+            if (!dir.exists() && !dir.mkdirs()) throw new RuntimeException("建目录失败");
+            String name = "mag-player-backup-" + new SimpleDateFormat("yyyyMMdd-HHmm", Locale.ROOT)
+                    .format(new Date()) + ".json";
+            File out = new File(dir, name);
+            IoUtil.writeTextAtomic(out, root.toString(2));
+            android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_SEND);
+            i.setType("application/json");
+            android.net.Uri u = androidx.core.content.FileProvider.getUriForFile(this,
+                    getPackageName() + ".fileprovider", out);
+            i.putExtra(android.content.Intent.EXTRA_STREAM, u);
+            i.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(android.content.Intent.createChooser(i, "导出到"));
+            Toast.makeText(this, "已导出：" + name, Toast.LENGTH_LONG).show();
+        } catch (Throwable e) {
+            Toast.makeText(this, "导出失败：" + e, Toast.LENGTH_LONG).show();
+        }
     }
 }

@@ -35,7 +35,7 @@ import sync as syncmod
 from syncui import SyncDialog
 
 APP_NAME = "磁链影院"
-VERSION = "2.5.1"
+VERSION = "2.5.3"
 
 
 def base_dir() -> Path:

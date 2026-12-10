@@ -103,8 +103,9 @@ public final class Engine {
 
     private void loadTasks() {
         try {
-            String s = IoUtil.readText(tasksFile());
-            if (s == null) return;
+            // 主文件被截断就回退 .bak，避免一次断电把整个任务表清零
+            String s = IoUtil.readJsonWithBackup(tasksFile());
+            if (s == null || s.trim().isEmpty()) return;
             JSONArray arr = new JSONArray(s);
             for (int i = 0; i < arr.length(); i++) {
                 Task t = Task.from(arr.getJSONObject(i));
@@ -121,9 +122,10 @@ public final class Engine {
             synchronized (tasks) {
                 for (Task t : tasks) arr.put(t.toJson());
             }
-            FileOutputStream fo = new FileOutputStream(tasksFile());
-            fo.write(arr.toString().getBytes(StandardCharsets.UTF_8));
-            fo.close();
+            String json = arr.toString();
+            if (!IoUtil.writeTextAtomic(tasksFile(), json)) {
+                Log.w(TAG, "任务表写入失败");
+            }
         } catch (Throwable e) {
             Log.w(TAG, "保存任务失败 " + e);
         }
@@ -153,12 +155,40 @@ public final class Engine {
         jobs.offer(this::startSession);
     }
 
+    /** 网络模式、限速、并发数；默认「只走 tracker」，不主动开 DHT 做公网节点 */
+    private void applyNetworkSettings(SessionManager s) {
+        try {
+            android.content.SharedPreferences sp = Sync.prefs(app);
+            String mode = sp.getString("bt_net", "lan");
+            int maxActive = Math.max(1, sp.getInt("bt_max_active", 3));
+            int dlKb = Math.max(0, sp.getInt("bt_dl_limit", 0));
+            int ulKb = Math.max(0, sp.getInt("bt_ul_limit", 0));
+            com.frostwire.jlibtorrent.SettingsPack pack = s.settings();
+            pack.listenInterfaces("passive".equals(mode) ? "127.0.0.1:6881" : "0.0.0.0:6881");
+            pack.enableDht("public".equals(mode));
+            pack.activeLimit(maxActive);
+            pack.activeDownloads(maxActive);
+            pack.activeSeeds(maxActive);
+            pack.activeChecking(Math.max(1, maxActive));
+            pack.downloadRateLimit(dlKb * 1024);
+            pack.uploadRateLimit(ulKb * 1024);
+            s.applySettings(pack);
+            s.downloadRateLimit(dlKb * 1024);
+            s.uploadRateLimit(ulKb * 1024);
+            Log.i(TAG, "BT 网络模式=" + mode + " 并发=" + maxActive
+                    + " 下行=" + (dlKb == 0 ? "不限" : dlKb + "KB/s")
+                    + " 上行=" + (ulKb == 0 ? "不限" : ulKb + "KB/s"));
+        } catch (Throwable e) {
+            Log.w(TAG, "应用网络设置失败 " + e);
+        }
+    }
+
     private void startSession() {
         if (sm != null) return;
         try {
             SessionManager s = new SessionManager();
             s.start();
-            s.downloadRateLimit(0);
+            applyNetworkSettings(s);
             sm = s;
             synchronized (tasks) {
                 for (Task t : tasks) attach(t);
@@ -248,6 +278,7 @@ public final class Engine {
                 if (th != null && th.isValid()) {
                     com.frostwire.jlibtorrent.TorrentStatus st = th.status();
                     if (st != null) {
+                        if (!t.prioApplied) applySavedPriorities(t, th);
                         s.hasMeta = st.hasMetadata();
                         s.progress = st.progress();
                         s.dl = st.downloadRate();
@@ -464,6 +495,30 @@ public final class Engine {
         });
     }
 
+    /** 设置页改完网络参数后重新下发一遍（不用重启会话） */
+    public void reloadNetwork() {
+        jobs.offer(() -> {
+            try {
+                if (sm != null) applyNetworkSettings(sm);
+            } catch (Throwable e) {
+                Log.w(TAG, "网络设置重载失败 " + e);
+            }
+        });
+    }
+
+    /** 当前集之后的下一个视频文件（没有就回 null） */
+    public void nextVideo(Task t, int curIdx, Cb<FileRow> cb) {
+        filesOf(t, list -> {
+            FileRow best = null;
+            for (FileRow r : list) {
+                if (!r.video) continue;
+                if (r.idx <= curIdx) continue;
+                if (best == null || r.idx < best.idx) best = r;
+            }
+            cb.run(best);
+        });
+    }
+
     /** 播放时把该文件的下载优先级提到最高，边下边播更顺 */
     public void boostFile(Task t, int idx) {
         jobs.offer(() -> {
@@ -477,6 +532,11 @@ public final class Engine {
                 for (int i = 0; i < n; i++) ps[i] = Priority.IGNORE;
                 if (idx >= 0 && idx < n) ps[idx] = Priority.SEVEN;
                 th.prioritizeFiles(ps);
+                // 记住这次选择：重启后照旧「只下这一集」，不把整包都拖下来
+                t.filePrio = new int[n];
+                for (int i = 0; i < n; i++) t.filePrio[i] = ps[i].swig();
+                t.prioApplied = true;
+                saveTasks();
             } catch (Throwable e) {
                 Log.w(TAG, "boost fail " + e);
             }
@@ -567,11 +627,39 @@ public final class Engine {
                 lastWinStart = -1;
                 lastWinEnd = -1;
                 th.prioritizeFiles(ps);
+                t.filePrio = null;
+                t.prioApplied = true;
+                saveTasks();
                 seqApplied.remove(keyOf(t));
             } catch (Throwable e) {
                 Log.w(TAG, "restore fail " + e);
             }
         });
+    }
+
+    /** 重启后把上次保存的文件优先级贴回去（只在第一次拿到元数据时做一遍） */
+    private void applySavedPriorities(Task t, TorrentHandle th) {
+        if (t == null || th == null || t.filePrio == null || t.filePrio.length == 0) return;
+        try {
+            TorrentInfo ti = th.torrentFile();
+            if (ti == null) return;
+            int n = ti.numFiles();
+            if (n != t.filePrio.length) {
+                t.filePrio = null;
+                t.prioApplied = true;
+                return;
+            }
+            Priority[] ps = new Priority[n];
+            for (int i = 0; i < n; i++) {
+                int v = t.filePrio[i];
+                ps[i] = v < 0 ? Priority.NORMAL : Priority.fromSwig(v);
+            }
+            th.prioritizeFiles(ps);
+            t.prioApplied = true;
+            Log.i(TAG, "恢复文件优先级：" + t.title() + "（" + n + " 个文件）");
+        } catch (Throwable e) {
+            Log.w(TAG, "恢复优先级失败 " + e);
+        }
     }
 
     /** 是否还有没下完的任务：前台服务只在真的有活时挂着 */
