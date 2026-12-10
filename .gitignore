@@ -45,3 +45,8 @@ dist/
 # ---- 开发记录只留本地，不进仓库 ----
 reports/
 venv-mac/
+
+# ---- macOS 打包/测试产物 ----
+build/
+desktop/_test_clip.mp4
+desktop/_test.srt

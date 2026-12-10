@@ -77,10 +77,12 @@ Qt 播放窗口变成遥控器——进度、暂停、seek、倍速、音量、�
 
 ### 运行
 
-需要 macOS 12+、Homebrew、Python 3.10+（本机验证 Apple Silicon + Python 3.12 + mpv 0.42）。
+需要 macOS 14+（PySide6 6.12 的 wheel 最低要求 14.0）、Homebrew、Python 3.10–3.13
+（本机验证 Apple Silicon M1 Pro + Python 3.12 + mpv 0.42）。
 
-1. 双击根目录的 **`安装-Mac.command`**：自动 `brew install mpv`、创建 `venv-mac`、装
-   `PySide6-Essentials` 和 `libtorrent`（用清华 PyPI 源，首次约 2-5 分钟）。
+1. 双击根目录的 **`安装-Mac.command`**：检查 macOS/Python 版本，自动 `brew install mpv`
+   （优先清华 bottle 镜像）、创建 `venv-mac`、装 `PySide6-Essentials` 和 `libtorrent`
+   （清华 PyPI 源，首次约 2–5 分钟），最后跑一遍 `--doctor`。
 2. 双击 **`启动-Mac.command`**。也可以在终端跑：
 
    ```bash
@@ -93,11 +95,39 @@ Qt 播放窗口变成遥控器——进度、暂停、seek、倍速、音量、�
 自检入口（与 Windows 相同）：
 
 ```bash
+venv-mac/bin/python desktop/main.py --doctor     # 环境体检：Python/Qt/libtorrent/mpv/IPC/数据目录
 venv-mac/bin/python desktop/main.py --selftest   # 窗口能创建：SELFTEST window-ok
 venv-mac/bin/python desktop/main.py --shot       # 截图到 desktop/shot_main.png / shot_lib.png
 venv-mac/bin/python desktop/main.py --playtest   # mpv 播放链路，结果写 desktop/playtest.log
 venv-mac/bin/python desktop/test_mpv.py          # mpv IPC / 字幕属性
+venv-mac/bin/python desktop/test_play.py         # 自动生成测试片并走完整播放器链路
 ```
+
+用户数据（播放记录、电影库、站点、封面、字幕缓存）在
+`~/Library/Application Support/磁链影院/`，升级/重装不会丢；如果 exe 同级存在可写的
+`data/` 目录，则优先用便携模式。
+
+### 打包成 .app / DMG
+
+```bash
+./build_mac.sh
+```
+
+脚本用 PyInstaller 生成 `dist/磁链影院.app`，ad-hoc 签名后打成 `dist/磁链影院.dmg`。
+构建在 `$TMPDIR` 下完成：仓库放在 iCloud/Documents 时，fileprovider 会给 `.app` 和
+Qt framework 反复写 `com.apple.FinderInfo`，导致 `codesign --verify` 报
+`resource fork, Finder information, or similar detritus not allowed`；在 `/tmp` 构建并签名、
+再 `ditto --noextattr` 拷回可避开。验证方式：
+
+```bash
+hdiutil attach -nobrowse -readonly dist/磁链影院.dmg
+codesign --verify --deep --strict "/Volumes/磁链影院/磁链影院.app"
+"/Volumes/磁链影院/磁链影院.app/Contents/MacOS/磁链影院" --doctor
+hdiutil detach "/Volumes/磁链影院"
+```
+
+ad-hoc 签名只保证本机运行；对外分发仍需 Apple Developer ID 证书 + 公证（notarization），
+否则别人下载后要在「系统设置 → 隐私与安全性」里点「仍要打开」。
 
 ### 与 Windows 版的差异
 
@@ -120,7 +150,9 @@ venv-mac/bin/python desktop/test_mpv.py          # mpv IPC / 字幕属性
 
 ### 已知限制
 
-- macOS 版没有做 `.app` 打包（Windows 用 PyInstaller）；目前是脚本 + 虚拟环境运行。
+- `.app` 目前是 ad-hoc 签名，未公证；对外分发需要 Apple Developer 证书。
+- `dist/磁链影院.app` 放在 iCloud/Documents 下时，系统可能重新写入扩展属性，
+  导致本机 `codesign --verify` 报错；这是文件提供器行为，DMG 里的 app 不受影响。
 - 首次运行时 macOS 可能弹「是否允许 python 接受传入网络连接」，允许后 BT 才能被外部 peer 连上。
 - 播放窗口和 mpv 是两个窗口，无法像 Windows 那样把画面嵌进 Qt 界面（mpv 在 macOS 上的限制）。
 
