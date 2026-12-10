@@ -1433,6 +1433,10 @@ class SettingsDialog(QDialog):
         self.chk_10bit = QCheckBox("10bit 输出（实验，需显示器和显卡支持）")
         self.chk_10bit.setChecked(bool(cfg.get("tenbit_output", False)))
         self.chk_10bit.setToolTip("失败时会自动回退到 8bit，不会影响播放")
+        # 10bit surface 是 macOS 单窗口 libmpv 的实现；Windows 的 --wid 路径
+        # 由 mpv 自己创建窗口，这个开关在 Windows 上不生效，直接隐藏避免误导。
+        if sys.platform != "darwin":
+            self.chk_10bit.setVisible(False)
         self.chk_spdif = QCheckBox("音频直通 DTS/TrueHD/AC3（需要功放/接收机支持）")
         self.chk_spdif.setChecked(bool(cfg.get("audio_passthrough", False)))
         self.chk_exclusive = QCheckBox("音频独占（避免被其它程序抢占）")
