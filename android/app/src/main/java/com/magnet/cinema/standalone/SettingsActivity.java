@@ -97,9 +97,9 @@ public class SettingsActivity extends AppCompatActivity {
         inUpLimit = findViewById(R.id.inUpLimit);
         spBtNet = findViewById(R.id.spBtNet);
         ArrayAdapter<String> netAdapter = new ArrayAdapter<>(this,
-                android.R.layout.simple_spinner_item,
+                R.layout.item_spinner,
                 new String[]{"公开", "常规", "被动"});
-        netAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        netAdapter.setDropDownViewResource(R.layout.item_spinner);
         spBtNet.setAdapter(netAdapter);
         String mode = Sync.prefs(this).getString("bt_net", "lan");
         for (int i = 0; i < NET_MODES.length; i++) {
@@ -115,8 +115,8 @@ public class SettingsActivity extends AppCompatActivity {
         dir = findViewById(R.id.tvDir);
 
         load();
-        dir.setText("视频存这里：\n" + Engine.get(this).root.getAbsolutePath()
-                + "\n\n手机自带的「文件管理」里能看到这个文件夹，想拷到电脑可以直接复制。");
+        dir.setText(Engine.get(this).root.getAbsolutePath()
+                + "\n手机自带的「文件管理」里能看到，想拷到电脑直接复制即可");
 
         findViewById(R.id.btnBack).setOnClickListener(v -> finish());
         findViewById(R.id.btnSave).setOnClickListener(v -> {
