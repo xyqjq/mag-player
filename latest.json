@@ -7,7 +7,7 @@
   "pc": "https://gitee.com/xyqjq/mag-player/releases/download/v2.5.3/mag-player-2.5.3-src.zip",
   "pc_backup": "https://github.com/xyqjq/mag-player/releases/download/v2.5.3/mag-player-2.5.3-src.zip",
   "notes": "2.5.3：名字统一为 MagPlayer；数据原子写+自动备份恢复；BT 默认收敛（关公网做种、并发 3）并可在设置里调模式与限速；同步密码改系统加密存储；播放页双击快进退、长按 2 倍速、锁定；播放结束自动下一集；更新下载校验 sha256；崩溃日志可查。",
-  "apk_sha256": "cf43091de3499ae178ec8078590728b83c572f01e3a53a3ac1ba39e64aa65af6",
+  "apk_sha256": "c187e159b25df84b219f43a6777420977c02ffe929e15aa6b610900375a31d59",
   "mac": "https://gitee.com/xyqjq/mag-player/releases/download/v2.5.3/MagPlayer-2.5.3.dmg",
   "mac_backup": "https://github.com/xyqjq/mag-player/releases/download/v2.5.3/MagPlayer-2.5.3.dmg"
 }
