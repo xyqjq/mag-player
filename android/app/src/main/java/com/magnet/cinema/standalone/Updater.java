@@ -34,9 +34,11 @@ import java.util.Locale;
  */
 public final class Updater {
 
-    /** 默认更新源：仓库里的 latest.json（raw 直链，随时改 json 就能发版） */
-    public static final String DEFAULT_FEED =
-            "https://gitee.com/xyqjq/mag-player/raw/master/latest.json";
+    /** 默认更新源，按顺序试：Gitee 主，GitHub 备（哪边先连上就用哪边的清单） */
+    public static final String[] DEFAULT_FEEDS = {
+            "https://gitee.com/xyqjq/mag-player/raw/master/latest.json",
+            "https://raw.githubusercontent.com/xyqjq/mag-player/master/latest.json",
+    };
 
     private static final String K_FEED = "update_feed";
     private static final String K_LAST_CHECK = "update_last_check";
@@ -45,9 +47,20 @@ public final class Updater {
     private Updater() {
     }
 
-    public static String feed(Context c) {
+    /** 当前实际尝试的源：设置里的自定义源（如果有）→ Gitee → GitHub */
+    public static java.util.List<String> feeds(Context c) {
+        java.util.ArrayList<String> out = new java.util.ArrayList<>();
         String f = prefs(c).getString(K_FEED, "");
-        return f == null || f.trim().isEmpty() ? DEFAULT_FEED : f.trim();
+        if (f != null && !f.trim().isEmpty()) out.add(f.trim());
+        for (String d : DEFAULT_FEEDS) {
+            if (!out.contains(d)) out.add(d);
+        }
+        return out;
+    }
+
+    /** 第一个源（给界面/日志用） */
+    public static String feed(Context c) {
+        return feeds(c).get(0);
     }
 
     public static String version(Context c) {
@@ -70,33 +83,40 @@ public final class Updater {
         check(a, false);
     }
 
-    /** 手动检查：无论有没有新版本都给个反馈 */
+    /** 手动检查：按 Gitee → GitHub 顺序试，哪个通用哪个；都没通才报错 */
     public static void check(Activity a, boolean manual) {
-        final Context app = a.getApplicationContext();
-        final String apiUrl = feed(a);
+        final java.util.List<String> urls = feeds(a);
         new Thread(() -> {
-            String err = null;
-            JSONObject o = null;
-            try {
-                o = new JSONObject(httpGet(apiUrl));
-            } catch (Throwable e) {
-                err = e.toString();
+            JSONObject json = null;
+            String used = null;
+            StringBuilder errs = new StringBuilder();
+            for (String u : urls) {
+                try {
+                    JSONObject o = new JSONObject(httpGet(u));
+                    if (o.optString("version", "").isEmpty() || o.optString("apk", "").isEmpty()) {
+                        errs.append(host(u)).append(" 清单不完整；");
+                        continue;
+                    }
+                    json = o;
+                    used = u;
+                    break;
+                } catch (Throwable e) {
+                    errs.append(host(u)).append(" ").append(shortMsg(e.toString())).append("；");
+                }
             }
-            final JSONObject json = o;
-            final String error = err;
+            final JSONObject j = json;
+            final String usedUrl = used;
+            final String error = errs.toString();
             a.runOnUiThread(() -> {
-                if (error != null) {
+                if (j == null) {
                     if (manual) toast(a, "检查更新失败：" + shortMsg(error));
                     return;
                 }
-                if (json == null) return;
-                String server = json.optString("version", "");
-                String apk = json.optString("apk", "");
-                String notes = json.optString("notes", "");
-                if (server.isEmpty() || apk.isEmpty()) {
-                    if (manual) toast(a, "更新清单格式不对");
-                    return;
-                }
+                String server = j.optString("version", "");
+                String apk = j.optString("apk", "");
+                String backup = j.optString("apk_backup", "");
+                String notes = j.optString("notes", "");
+                android.util.Log.i("Updater", "更新清单来自 " + host(usedUrl) + "，服务器版本 " + server);
                 if (!newer(server, version(a))) {
                     if (manual) toast(a, "已是最新版本 " + version(a));
                     return;
@@ -105,51 +125,67 @@ public final class Updater {
                         .setTitle("发现新版本 " + server)
                         .setMessage((notes.isEmpty() ? "有新版本可用。" : notes)
                                 + "\n\n当前版本 " + version(a) + " → " + server)
-                        .setPositiveButton("下载并安装", (d, w) -> downloadAndInstall(a, apk, server))
+                        .setPositiveButton("下载并安装", (d, w) -> downloadAndInstall(a, apk, backup, server))
                         .setNegativeButton("以后再说", null)
                         .show();
             });
         }, "update-check").start();
     }
 
-    private static void downloadAndInstall(Activity a, String apkUrl, String ver) {
+    /** 先下主源，主源失败自动换 apk_backup（GitHub）再下一次 */
+    private static void downloadAndInstall(Activity a, String apkUrl, String backupUrl, String ver) {
         final AlertDialog dlg = new AlertDialog.Builder(a)
                 .setTitle("正在下载 " + ver)
                 .setMessage("0%")
                 .setCancelable(true)
                 .show();
         final Handler ui = new Handler(Looper.getMainLooper());
+        final String[] urls = backupUrl == null || backupUrl.trim().isEmpty()
+                ? new String[]{apkUrl}
+                : new String[]{apkUrl, backupUrl.trim()};
         new Thread(() -> {
             File out = null;
             String err = null;
-            try {
-                File dir = new File(a.getExternalFilesDir(null), "update");
-                if (!dir.exists() && !dir.mkdirs()) throw new RuntimeException("建目录失败");
-                out = new File(dir, "mag-player-" + ver + ".apk");
-                HttpURLConnection conn = open(apkUrl);
-                long total = conn.getContentLengthLong();
-                try (InputStream in = conn.getInputStream();
-                     FileOutputStream fos = new FileOutputStream(out)) {
-                    byte[] buf = new byte[64 * 1024];
-                    long done = 0;
-                    int n;
-                    int lastPct = -1;
-                    while ((n = in.read(buf)) > 0) {
-                        fos.write(buf, 0, n);
-                        done += n;
-                        if (total > 0) {
-                            int pct = (int) (done * 100 / total);
-                            if (pct != lastPct) {
-                                lastPct = pct;
-                                final int p = pct;
-                                final long mb = done / 1024 / 1024;
-                                ui.post(() -> dlg.setMessage(p + "%\n" + mb + " MB"));
+            for (int i = 0; i < urls.length && out == null; i++) {
+                final int attempt = i;
+                try {
+                    File dir = new File(a.getExternalFilesDir(null), "update");
+                    if (!dir.exists() && !dir.mkdirs()) throw new RuntimeException("建目录失败");
+                    File target = new File(dir, "mag-player-" + ver + ".apk");
+                    if (target.exists()) target.delete();
+                    HttpURLConnection conn = open(urls[i]);
+                    long total = conn.getContentLengthLong();
+                    try (InputStream in = conn.getInputStream();
+                         FileOutputStream fos = new FileOutputStream(target)) {
+                        byte[] buf = new byte[64 * 1024];
+                        long done = 0;
+                        int n;
+                        int lastPct = -1;
+                        while ((n = in.read(buf)) > 0) {
+                            fos.write(buf, 0, n);
+                            done += n;
+                            if (total > 0) {
+                                int pct = (int) (done * 100 / total);
+                                if (pct != lastPct) {
+                                    lastPct = pct;
+                                    final int p = pct;
+                                    final long mb = done / 1024 / 1024;
+                                    ui.post(() -> dlg.setMessage((attempt > 0 ? "备用源 " : "")
+                                            + p + "%\n" + mb + " MB"));
+                                }
                             }
                         }
                     }
+                    if (target.length() <= 0) throw new RuntimeException("下载到 0 字节");
+                    out = target;
+                    err = null;
+                } catch (Throwable e) {
+                    err = e.toString();
+                    if (attempt + 1 < urls.length) {
+                        final String next = host(urls[attempt + 1]);
+                        ui.post(() -> dlg.setMessage("主源失败，换备用源重试\n" + next));
+                    }
                 }
-            } catch (Throwable e) {
-                err = e.toString();
             }
             final File apk = out;
             final String e2 = err;
@@ -165,6 +201,16 @@ public final class Updater {
                 install(a, apk);
             });
         }, "update-download").start();
+    }
+
+    /** 取域名，报错信息里用 */
+    private static String host(String url) {
+        try {
+            String h = new URL(url).getHost();
+            return h == null ? url : h;
+        } catch (Throwable e) {
+            return url;
+        }
     }
 
     private static void install(Activity a, File apk) {

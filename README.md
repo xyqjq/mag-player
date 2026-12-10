@@ -15,8 +15,9 @@
 
 - `mag-player-<版本>.apk`：安卓安装包，直接装；装过旧版会覆盖升级，数据保留。
 - `mag-player-<版本>-src.zip`：完整源码。PC 端没有预编译 exe，按下面「Windows 桌面版」两步跑起来即可。
-- 安卓版自带更新检查：设置页「检查更新」，启动时也会每天静默查一次；更新源是仓库根的
-  [`latest.json`](latest.json)，指向最新 Release 的 APK。
+- 安卓版自带更新检查：设置页「检查更新」，启动时也会每天静默查一次。更新源是仓库根的
+  [`latest.json`](latest.json)：**先试 Gitee，连不上自动换 GitHub**；清单里的 `apk_backup`
+  是备用下载地址，主地址下载失败会再试一次备用地址。
 
 ## 功能
 
@@ -72,9 +73,10 @@ cd desktop
 
 ## macOS 桌面版
 
-Windows 桌面版的代码在 macOS 上直接复用，只有「mpv 窗口怎么嵌」这一层不同：macOS 的 mpv
-不支持 `--wid` 嵌入（实测给了 hwnd 也会另开窗口），所以播放时 mpv 单独开一个窗口，
-Qt 播放窗口变成遥控器——进度、暂停、seek、倍速、音量、字幕、音轨、全屏都照常控制，
+Windows 桌面版的代码在 macOS 上直接复用，只有「mpv 画面怎么嵌」这一层不同：macOS 的
+mpv 不支持 `--wid` 嵌入（实测给了 hwnd 也会另开窗口），所以 macOS 版改用 **libmpv 的
+render API**，把画面直接画进 Qt 的 `QOpenGLWidget`——单窗口、无独立 mpv 窗口，
+进度/暂停/seek/倍速/音量/字幕/音轨/全屏都走同一个 libmpv 句柄，
 播放记录/电影库/同步与 Windows 完全一致。
 
 ### 运行
@@ -97,7 +99,7 @@ Qt 播放窗口变成遥控器——进度、暂停、seek、倍速、音量、�
 自检入口（与 Windows 相同）：
 
 ```bash
-venv-mac/bin/python desktop/main.py --doctor     # 环境体检：Python/Qt/libtorrent/mpv/IPC/数据目录
+venv-mac/bin/python desktop/main.py --doctor     # 环境体检：Python/Qt/libtorrent/mpv/libmpv/数据目录
 venv-mac/bin/python desktop/main.py --selftest   # 窗口能创建：SELFTEST window-ok
 venv-mac/bin/python desktop/main.py --shot       # 截图到 desktop/shot_main.png / shot_lib.png
 venv-mac/bin/python desktop/main.py --playtest   # mpv 播放链路，结果写 desktop/playtest.log
@@ -133,9 +135,11 @@ ad-hoc 签名只保证本机运行；对外分发仍需 Apple Developer ID 证�
 
 ### 与 Windows 版的差异
 
-- 播放画面在独立的 mpv 窗口；Qt 播放窗口显示「视频在独立 mpv 窗口播放」的提示，并负责所有控制。
-  点「全屏」会让 mpv 进入全屏，Qt 遥控器自动最小化；退出 mpv 全屏后遥控器自动回来。
-- mpv 的 IPC 从 Windows 命名管道改成 Unix domain socket（`/tmp/magplayer-*.sock`）。
+- 播放画面在 Qt 窗口里（libmpv render API + `QOpenGLWidget`），不再另开 mpv 窗口；
+  「全屏」是 Qt 窗口全屏，控制条自动隐藏，Esc/双击退出。
+- 不再需要 Unix socket / 命名管道 IPC：播放、字幕、音轨、进度都直接调 libmpv。
+- 需要 libmpv（`brew install mpv` 会一并安装，通常是 `/opt/homebrew/lib/libmpv.2.dylib`）；
+  `--doctor` 会检查它是否存在、是否带 render API。
 - 找不到 mpv 时提示 `brew install mpv`；会依次找 `desktop/mpv/mpv`、`/opt/homebrew/bin/mpv`、
   `/usr/local/bin/mpv`、`/Applications/mpv.app/Contents/MacOS/mpv` 和 `PATH`。
 - 截图用 Qt 自己渲染，不依赖 macOS 屏幕录制权限。
@@ -221,15 +225,26 @@ App 拉仓库根的 `latest.json` 比版本号，发现更高版本就下载 APK
 
 ```json
 {
-  "version": "2.5",
-  "apk": "https://gitee.com/xyqjq/mag-player/releases/download/v2.5/mag-player-2.5.apk",
+  "version": "2.5.1",
+  "apk": "https://gitee.com/xyqjq/mag-player/releases/download/v2.5.1/mag-player-2.5.1.apk",
+  "apk_backup": "https://github.com/xyqjq/mag-player/releases/download/v2.5.1/mag-player-2.5.1.apk",
+  "pc": "https://gitee.com/xyqjq/mag-player/releases/download/v2.5.1/mag-player-2.5.1-src.zip",
+  "pc_backup": "https://github.com/xyqjq/mag-player/releases/download/v2.5.1/mag-player-2.5.1-src.zip",
   "notes": "更新说明"
 }
 ```
 
+App 的运行逻辑（`Updater.java`）：
+
+1. 依次拉 `update_feed`（设置里没暴露，有自定义才用）→ Gitee → GitHub 的 `latest.json`，第一个能解析出
+   `version` + `apk` 的清单生效；
+2. 版本比本机新就弹窗，点「下载并安装」后先下 `apk`，失败或下载到 0 字节再试 `apk_backup`；
+3. 清单里的 `pc` / `pc_backup` 是 PC 源码包地址，给网页/文档用，App 不下载。
+
 发版顺序：改 `VERSION` 和 `android/app/build.gradle` 的 `versionName`/`versionCode` → `./build_apk.sh` →
-在 Gitee 建 tag `v<版本>` 的 Release 并上传 `dist/mag-player-<版本>.apk` → 更新 `latest.json` 里的
-`version` / `apk` / `notes`。用户装的是同包名同签名的新包，覆盖安装，数据不丢。
+**Gitee 和 GitHub 各建一个 tag `v<版本>` 的 Release**，两边都上传 `dist/mag-player-<版本>.apk` 和
+`dist/mag-player-<版本>-src.zip` → 更新 `latest.json` 里的 `version` / `apk` / `apk_backup` / `pc` / `notes`。
+用户装的是同包名同签名的新包，覆盖安装，数据不丢。
 
 ## 多设备同步（坚果云 WebDAV）
 
@@ -303,7 +318,7 @@ sourceCode/
 - **加了磁力没速度**：看状态是否停在「正在获取元数据」，冷门资源靠 DHT 找 peer 可能要几分钟；打开路由器的 UPnP 会明显变快。
 - **拖动进度条后卡一下**：正常，那段数据还没下到，程序正在优先补。
 - **播放卡顿/花屏**：编码手机不支持（HEVC 10bit、DTS 音轨常见），换文件或桌面版看。
-- **检查更新失败**：多半是本机网络到 Gitee 不通（代理/DNS），换个网络再点；不影响下载和播放。
+- **检查更新失败**：Gitee 和 GitHub 两边都没连上（代理/DNS/网络），换个网络再点；不影响下载和播放。
 - **同步报 401**：坚果云必须用「应用密码」，不是登录密码；报 404/409 检查目录地址，或用「立即同步」触发自动建目录。
 - **同步后记录没变多**：同一条记录按更新时间只留一条，这是预期行为。
 

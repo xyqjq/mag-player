@@ -1,6 +1,8 @@
 {
-  "version": "2.5",
-  "apk": "https://gitee.com/xyqjq/mag-player/releases/download/v2.5/mag-player-2.5.apk",
-  "pc": "https://gitee.com/xyqjq/mag-player/releases/download/v2.5/mag-player-2.5-src.zip",
-  "notes": "2.5 安卓端：内置 FFmpeg 音频软解，杜比 AC3/EAC3、DTS、TrueHD 音轨真出声；播放进度续播、按播放位置优先下载、字幕编码自动识别；界面细节修复。"
+  "version": "2.5.1",
+  "apk": "https://gitee.com/xyqjq/mag-player/releases/download/v2.5.1/mag-player-2.5.1.apk",
+  "apk_backup": "https://github.com/xyqjq/mag-player/releases/download/v2.5.1/mag-player-2.5.1.apk",
+  "pc": "https://gitee.com/xyqjq/mag-player/releases/download/v2.5.1/mag-player-2.5.1-src.zip",
+  "pc_backup": "https://github.com/xyqjq/mag-player/releases/download/v2.5.1/mag-player-2.5.1-src.zip",
+  "notes": "2.5.1：更新检查改成 Gitee 主、GitHub 备——一边连不上自动换另一边，下载失败也会换备用地址再试。"
 }
