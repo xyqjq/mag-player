@@ -847,6 +847,263 @@ public final class Engine {
         });
     }
 
+    // ---------------- 索引就绪探测：能不能开始播 ----------------
+
+    /** 播放前对容器做的探测结果（MP4 要 moov、MKV/TS 不需要） */
+    public static class IndexInfo {
+        public static final int WAIT_HEAD = 0;  // 文件头还没下到，判断不了
+        public static final int HEAD = 1;       // 索引在头（faststart mp4），随时能播
+        public static final int TAIL = 2;       // 索引在尾（普通 mp4），要等尾部
+        public static final int NO_NEED = 3;    // mkv/ts/avi，不需要索引
+        public static final int UNKNOWN = 4;
+
+        public int kind = UNKNOWN;
+        public boolean ready;
+        public float progress;
+        public long needFrom = -1, needTo = -1;   // 索引区（相对文件开头）
+        public String container = "";
+
+        public boolean canPlay() {
+            return ready;
+        }
+
+        public String label() {
+            switch (kind) {
+                case HEAD:
+                    return ready ? "索引在文件头，可边下边播"
+                            : "开头数据还没下到（索引已就绪）";
+                case TAIL:
+                    return ready ? "索引已就绪，可边下边播"
+                            : "正在下载索引 " + Math.round(progress * 100) + "%";
+                case NO_NEED:
+                    return container.isEmpty() ? "无需索引，可直接播" : container + " 无需索引，可直接播";
+                case WAIT_HEAD:
+                    return "正在下载文件头…";
+                default:
+                    return "";
+            }
+        }
+    }
+
+    private final java.util.Map<String, IndexInfo> indexCache = new java.util.HashMap<>();
+
+    /**
+     * 判断「现在点播放能不能直接出画面」。
+     * 只看文件头 64KB（已经下到的部分），根据 box 判断 moov 在头还是在尾；
+     * mkv/ts/avi 直接放行。结果按任务+文件缓存，进度每次都重算。
+     */
+    public IndexInfo indexInfo(Task t, int idx) {
+        try {
+            if (sm == null || t == null || TextUtils.isEmpty(t.hash)) return null;
+            TorrentHandle th = sm.find(new Sha1Hash(t.hash));
+            if (th == null || !th.isValid()) return null;
+            TorrentInfo ti = th.torrentFile();
+            if (ti == null) return null;
+            FileStorage fs = ti.files();
+            if (idx < 0 || idx >= fs.numFiles()) return null;
+            int pieceLen = fs.pieceLength();
+            int nPieces = fs.numPieces();
+            long fileOff = fs.fileOffset(idx);
+            long fileSize = fs.fileSize(idx);
+            if (pieceLen <= 0 || fileSize <= 0) return null;
+            String key = t.hash + "#" + idx;
+            IndexInfo info;
+            synchronized (indexCache) {
+                info = indexCache.get(key);
+            }
+            if (info == null || info.kind == IndexInfo.WAIT_HEAD) {
+                info = probeIndex(th, fs, idx, pieceLen, fileOff, fileSize);
+                synchronized (indexCache) {
+                    indexCache.put(key, info);
+                }
+            }
+            if (info.kind == IndexInfo.TAIL) {
+                int p0 = (int) ((fileOff + Math.max(0, info.needFrom)) / pieceLen);
+                int p1 = (int) Math.min(nPieces - 1, (fileOff + Math.min(fileSize, info.needTo) - 1) / pieceLen);
+                int total = 0, have = 0;
+                for (int p = Math.max(0, p0); p <= p1; p++) {
+                    total++;
+                    if (th.havePiece(p)) have++;
+                }
+                info.progress = total <= 0 ? 0 : (float) have / total;
+                info.ready = total > 0 && have >= total;
+            }
+            return info;
+        } catch (Throwable e) {
+            Log.d(TAG, "索引探测失败：" + e);
+            return null;
+        }
+    }
+
+    /** 后台线程探测，回调在主线程（FilesActivity 轮询用） */
+    public void indexInfoAsync(Task t, int idx, java.util.function.Consumer<IndexInfo> cb) {
+        jobs.offer(() -> {
+            IndexInfo info = indexInfo(t, idx);
+            if (cb != null) ui.post(() -> cb.accept(info));
+        });
+    }
+
+    /** 只在索引区上设 deadline（mp4 的 moov 通常几百 KB，不用傻等末尾 4MB） */
+    public void boostIndex(Task t, int idx) {
+        if (t == null || TextUtils.isEmpty(t.hash)) return;
+        jobs.offer(() -> {
+            try {
+                // 探测也放到后台：读写磁盘 + jlibtorrent 调用都不能占界面线程
+                IndexInfo info = indexInfo(t, idx);
+                if (info == null || info.kind != IndexInfo.TAIL || info.ready) return;
+                long from = info.needFrom, to = info.needTo;
+                TorrentHandle th = sm.find(new Sha1Hash(t.hash));
+                if (th == null || !th.isValid()) return;
+                TorrentInfo ti = th.torrentFile();
+                if (ti == null) return;
+                FileStorage fs = ti.files();
+                int pieceLen = fs.pieceLength();
+                long fileOff = fs.fileOffset(idx);
+                int p0 = (int) Math.max(0, (fileOff + Math.max(0, from)) / pieceLen);
+                int p1 = (int) Math.min(fs.numPieces() - 1, (fileOff + to - 1) / pieceLen);
+                int d = 0;
+                for (int p = p1; p >= p0; p--) {
+                    th.setPieceDeadline(p, d);
+                    d += 20;
+                }
+                Log.i(TAG, "索引优先：分片 " + p0 + "-" + p1);
+            } catch (Throwable e) {
+                Log.d(TAG, "索引优先不可用：" + e);
+            }
+        });
+    }
+
+    private IndexInfo probeIndex(TorrentHandle th, FileStorage fs, int idx, int pieceLen,
+                                 long fileOff, long fileSize) {
+        IndexInfo info = new IndexInfo();
+        long headBytes = Math.min(64 * 1024, fileSize);
+        int h0 = (int) (fileOff / pieceLen);
+        int h1 = (int) ((fileOff + headBytes - 1) / pieceLen);
+        for (int p = h0; p <= h1; p++) {
+            if (!th.havePiece(p)) {
+                info.kind = IndexInfo.WAIT_HEAD;
+                return info;
+            }
+        }
+        byte[] head = new byte[(int) headBytes];
+        int n = 0;
+        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(new File(root, fs.filePath(idx)), "r")) {
+            while (n < head.length) {
+                int r = raf.read(head, n, head.length - n);
+                if (r <= 0) break;
+                n += r;
+            }
+        } catch (Throwable e) {
+            info.kind = IndexInfo.UNKNOWN;
+            info.ready = true;
+            return info;
+        }
+
+        if (n >= 12 && head[0] == 'R' && head[1] == 'I' && head[2] == 'F' && head[3] == 'F') {
+            info.kind = IndexInfo.NO_NEED;
+            info.container = "AVI";
+            info.ready = true;
+            return info;
+        }
+        if (n >= 4 && (head[0] & 0xFF) == 0x1A && (head[1] & 0xFF) == 0x45
+                && (head[2] & 0xFF) == 0xDF && (head[3] & 0xFF) == 0xA3) {
+            info.kind = IndexInfo.NO_NEED;
+            info.container = "MKV";
+            info.ready = true;
+            return info;
+        }
+        if (n >= 1 && (head[0] & 0xFF) == 0x47 && fileSize > 188 * 10) {
+            info.kind = IndexInfo.NO_NEED;
+            info.container = "TS";
+            info.ready = true;
+            return info;
+        }
+
+        boolean mp4 = false;
+        for (int i = 4; i + 4 <= Math.min(n, 4096); i++) {
+            if (head[i] == 'f' && head[i + 1] == 't' && head[i + 2] == 'y' && head[i + 3] == 'p') {
+                mp4 = true;
+                break;
+            }
+        }
+        if (mp4) {
+            long off = 0;
+            while (off + 8 <= n) {
+                long size = readBE(head, (int) off, 4);
+                String type = new String(head, (int) off + 4, 4, java.nio.charset.StandardCharsets.US_ASCII);
+                long real = size;
+                if (size == 1 && off + 16 <= n) real = readBE(head, (int) off + 8, 8);
+                else if (size == 0) real = fileSize - off;
+                if ("moov".equals(type)) {
+                    info.kind = IndexInfo.HEAD;
+                    info.container = "MP4";
+                    // 有 moov 只说明索引能读；起播还要文件开头连续几片，
+                    // 没下到照样黑屏（以前这里一律标"可边下边播"，点了才发现没数据）
+                    int first = (int) (fileOff / pieceLen);
+                    int need = Math.min(8, Math.max(1, fs.numPieces() - first));
+                    boolean ok = true;
+                    for (int q = first; q < first + need; q++) {
+                        if (!th.havePiece(q)) {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    info.ready = ok;
+                    info.progress = ok ? 1f : 0f;
+                    return info;
+                }
+                if ("mdat".equals(type)) {
+                    info.kind = IndexInfo.TAIL;
+                    info.container = "MP4";
+                    long start = off + real;
+                    if (real <= 0 || start <= off) start = Math.max(0, fileSize - (8L << 20));
+                    info.needFrom = start;
+                    info.needTo = fileSize;
+                    return info;
+                }
+                if (real < 8) break;
+                off += real;
+                if (off > headBytes) break;
+            }
+            info.kind = IndexInfo.TAIL;
+            info.container = "MP4";
+            info.needFrom = Math.max(0, fileSize - (8L << 20));
+            info.needTo = fileSize;
+            return info;
+        }
+        info.kind = IndexInfo.UNKNOWN;
+        info.ready = true;   // 认不出来就放行，让播放器自己试
+        return info;
+    }
+
+    private static long readBE(byte[] b, int off, int len) {
+        long v = 0;
+        for (int i = 0; i < len; i++) v = (v << 8) | (b[off + i] & 0xFF);
+        return v;
+    }
+
+    /**
+     * 退出播放页时调用：把播放窗口/索引用的分片 deadline 全部撤掉。
+     * 否则这些 deadline 会一直留着，libtorrent 会继续把「播放窗口」当最紧急，
+     * 其它分片排不上队，表现就是退出播放后速度掉到 0 或来回抖。
+     */
+    public void releasePlayback(Task t) {
+        lastWinStart = -1;
+        lastWinEnd = -1;
+        if (t == null || TextUtils.isEmpty(t.hash)) return;
+        jobs.offer(() -> {
+            try {
+                TorrentHandle th = sm.find(new Sha1Hash(t.hash));
+                if (th == null || !th.isValid()) return;
+                th.clearPieceDeadlines();
+                applySavedPriorities(t, th);
+                Log.i(TAG, "退出播放：撤销播放窗口 deadline，恢复默认调度");
+            } catch (Throwable e) {
+                Log.d(TAG, "撤销 deadline 失败：" + e);
+            }
+        });
+    }
+
     /** 撤销「只下当前集」：所有文件恢复默认优先级，整包一起下 */
     public void restoreAll(Task t) {
         jobs.offer(() -> {

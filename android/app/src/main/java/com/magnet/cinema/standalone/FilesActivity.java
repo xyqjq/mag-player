@@ -22,6 +22,8 @@ public class FilesActivity extends AppCompatActivity {
     private Engine engine;
     private Task task;
     private final List<Engine.FileRow> rows = new ArrayList<>();
+    /** 每个文件「索引好了没有」，决定能不能直接开播 */
+    private final java.util.Map<Integer, Engine.IndexInfo> indexStates = new java.util.HashMap<>();
     private BaseAdapter adapter;
     private TextView sub;
     private final Handler h = new Handler(Looper.getMainLooper());
@@ -32,6 +34,7 @@ public class FilesActivity extends AppCompatActivity {
         public void run() {
             if (!loaded) loadFiles();
             updateSub();
+            refreshIndexes();
             h.postDelayed(this, 3000);
         }
     };
@@ -43,11 +46,33 @@ public class FilesActivity extends AppCompatActivity {
         engine = Engine.get(this);
         String hash = getIntent().getStringExtra("hash");
         task = engine.find(hash);
-        if (task == null) {
-            Toast.makeText(this, "任务不存在了", Toast.LENGTH_SHORT).show();
-            finish();
+        if (task != null) {
+            bindTask();
+        } else {
+            retryBind(0);
+        }
+    }
+
+    /**
+     * 冷启动时任务列表可能还没从磁盘读完，find() 会先返回 null。
+     * 以前这里直接 finish()，用户从播放页回来就会莫名退回任务列表（还伴随"点了没反应"）。
+     * 现在多等两秒再判「任务不存在」。
+     */
+    private void retryBind(final int n) {
+        task = engine.find(getIntent().getStringExtra("hash"));
+        if (task != null) {
+            bindTask();
             return;
         }
+        if (n < 12) {
+            h.postDelayed(() -> retryBind(n + 1), 250);
+        } else {
+            Toast.makeText(this, "任务不存在了", Toast.LENGTH_SHORT).show();
+            finish();
+        }
+    }
+
+    private void bindTask() {
         ((TextView) findViewById(R.id.title)).setText(task.title());
         sub = findViewById(R.id.sub);
         findViewById(R.id.btnBack).setOnClickListener(v -> finish());
@@ -81,8 +106,16 @@ public class FilesActivity extends AppCompatActivity {
                 Engine.FileRow r = rows.get(position);
                 ((TextView) v.findViewById(R.id.fName)).setText(r.name);
                 String tag = r.video ? "▶ 视频" : "文件";
-                ((TextView) v.findViewById(R.id.fMeta)).setText(
-                        tag + " · " + Engine.sizeText(r.size) + (r.video ? " · 点一下直接播放" : ""));
+                String meta = tag + " · " + Engine.sizeText(r.size);
+                if (r.video) {
+                    Engine.IndexInfo ii = indexStates.get(r.idx);
+                    if (ii != null && !ii.label().isEmpty()) {
+                        meta += " · " + ii.label();
+                    } else {
+                        meta += " · 点一下直接播放";
+                    }
+                }
+                ((TextView) v.findViewById(R.id.fMeta)).setText(meta);
                 return v;
             }
         };
@@ -91,6 +124,17 @@ public class FilesActivity extends AppCompatActivity {
             Engine.FileRow r = rows.get(position);
             if (!r.video) {
                 Toast.makeText(this, "这个不是视频文件", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            Engine.IndexInfo ii = indexStates.get(r.idx);
+            if (ii != null && !ii.canPlay()) {
+                // 索引还没到 / 开头没下到：先把该抢的片提到最前，别让人进去看黑屏
+                engine.boostIndex(task, r.idx);
+                if (ii.kind == Engine.IndexInfo.HEAD) {
+                    engine.boostFileEdges(task, r.idx, 2L << 20, 0);
+                }
+                Toast.makeText(this, ii.label() + "，先优先补索引，好了就能播",
+                        Toast.LENGTH_SHORT).show();
                 return;
             }
             Intent i = new Intent(this, PlayerActivity.class);
@@ -123,6 +167,17 @@ public class FilesActivity extends AppCompatActivity {
             adapter.notifyDataSetChanged();
             ((TextView) findViewById(R.id.hint)).setText("点视频文件即可播放，播放时会自动优先下载这个文件");
         });
+    }
+
+    private void refreshIndexes() {
+        for (Engine.FileRow r : rows) {
+            if (!r.video) continue;
+            final int idx = r.idx;
+            engine.indexInfoAsync(task, idx, info -> {
+                indexStates.put(idx, info);
+                if (adapter != null) adapter.notifyDataSetChanged();
+            });
+        }
     }
 
     private void updateSub() {

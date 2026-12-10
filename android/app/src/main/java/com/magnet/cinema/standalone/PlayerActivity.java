@@ -375,6 +375,10 @@ public class PlayerActivity extends AppCompatActivity {
     protected void onStop() {
         // 退出/切后台时把最后位置存一下，下次接着看
         try {
+            if (task != null) Engine.get(this).releasePlayback(task);
+        } catch (Throwable ignored) {
+        }
+        try {
             if (player != null && player.getDuration() > 0) report();
         } catch (Throwable ignored) {
         }
@@ -468,8 +472,13 @@ public class PlayerActivity extends AppCompatActivity {
         attachPlayer(player, stream, false);
         player.setMediaItem(MediaItem.fromUri(mediaUri(stream)));
         player.prepare();
-        Engine.get(this).boostFile(task, idx);
-        if (task != null) Engine.get(this).boostFileEdges(task, idx, 4L << 20, 4L << 20);
+        Engine eng = Engine.get(this);
+        eng.boostFile(task, idx);
+        if (task != null) {
+            // 全部丢给后台线程：界面线程里调 jlibtorrent/读磁盘会卡住点击
+            eng.boostFileEdges(task, idx, 4L << 20, 4L << 20);
+            eng.boostIndex(task, idx);
+        }
         toast("只优先下载当前这一集，其它文件已暂停（任务页可恢复整包下载）");
         h.removeCallbacks(tick);
         h.post(tick);
