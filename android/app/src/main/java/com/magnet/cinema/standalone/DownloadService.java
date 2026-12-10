@@ -41,7 +41,7 @@ public class DownloadService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
-        String title = "磁链影院正在下载";
+        String title = "MagPlayer 正在下载";
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (Build.VERSION.SDK_INT >= 26 && nm != null) {
             NotificationChannel ch = new NotificationChannel(CH, "下载任务", NotificationManager.IMPORTANCE_LOW);

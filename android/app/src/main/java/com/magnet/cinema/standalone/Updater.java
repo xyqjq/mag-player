@@ -225,7 +225,7 @@ public final class Updater {
     private static void install(Activity a, File apk) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 && !a.getPackageManager().canRequestPackageInstalls()) {
-            toast(a, "请在系统设置里允许「磁链影院」安装未知应用后重试");
+            toast(a, "请在系统设置里允许「MagPlayer」安装未知应用后重试");
             try {
                 Intent i = new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                         Uri.parse("package:" + a.getPackageName()));

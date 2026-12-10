@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 一键构建安卓版：签名 APK → dist/mag-player-<版本>.apk
+# 一键构建安卓版：签名 APK → dist/MagPlayer-<版本>.apk
 #
 # 用法：
 #   ./build_apk.sh            # 构建 release（有 keystore.properties 就自动签名）
@@ -13,7 +13,7 @@ cd "$(dirname "$0")"
 BUILD_TYPE="$(echo "${1:-release}" | tr "[:upper:]" "[:lower:]")"
 VERSION="$(tr -d '[:space:]' < VERSION)"
 OUT_DIR="dist"
-APK_NAME="mag-player-${VERSION}.apk"
+APK_NAME="MagPlayer-${VERSION}.apk"
 
 # ---- JDK 17 ----
 find_jdk17() {
