@@ -1,0 +1,6 @@
+libtorrent>=2.0
+fastapi>=0.110
+uvicorn[standard]>=0.27
+python-multipart>=0.0.9
+imageio-ffmpeg>=0.5
+numpy>=1.24

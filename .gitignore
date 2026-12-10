@@ -1,0 +1,35 @@
+# 忽略规则：构建产物、运行数据、签名与口令都不入库
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+desktop/data/
+desktop/dist/
+desktop/build/
+*.log
+
+# ---- 安卓 ----
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/keystore.properties
+
+# ---- 签名与口令（绝不入库）----
+*.jks
+*.keystore
+keystore.properties
+
+# ---- 打包/依赖产物 ----
+desktop/mpv/
+*.apk
+*.aab
+*.exe
+
+# ---- 系统/编辑器 ----
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

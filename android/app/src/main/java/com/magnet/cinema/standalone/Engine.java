@@ -1,0 +1,679 @@
+package com.magnet.cinema.standalone;
+
+import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.TextUtils;
+import android.util.Log;
+
+import com.frostwire.jlibtorrent.FileStorage;
+import com.frostwire.jlibtorrent.Priority;
+import com.frostwire.jlibtorrent.SessionManager;
+import com.frostwire.jlibtorrent.Sha1Hash;
+import com.frostwire.jlibtorrent.TorrentHandle;
+import com.frostwire.jlibtorrent.TorrentInfo;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * 本机 BT 引擎：jlibtorrent 会话 + 任务表 + 1 秒一次的状态快照。
+ * 所有 jlibtorrent 调用都跑在同一个后台线程上，界面线程只读快照。
+ */
+public final class Engine {
+
+    private static final String TAG = "Engine";
+    private static Engine inst;
+
+    public static synchronized Engine get(Context c) {
+        if (inst == null) inst = new Engine(c.getApplicationContext());
+        return inst;
+    }
+
+    public interface Cb<T> {
+        void run(T value);
+    }
+
+    public static class Snap {
+        public float progress;
+        public long dl, ul, done, total;
+        public int peers;
+        public String state = "等待";
+        public boolean finished, hasMeta, paused;
+    }
+
+    public static class FileRow {
+        public int idx;
+        public String path = "";
+        public String name = "";
+        public long size;
+        public boolean video;
+    }
+
+    private final Context app;
+    public final File root;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final List<Task> tasks = new ArrayList<>();
+    private final LinkedBlockingQueue<Runnable> jobs = new LinkedBlockingQueue<>();
+    private final Map<String, Snap> snaps = new HashMap<>();
+    private final Map<String, Map<Integer, String>> pathCache = new HashMap<>();
+    private final Set<String> seqApplied = new HashSet<>();
+    private volatile boolean pausedAll = false;
+
+    private SessionManager sm;
+    private Thread worker;
+
+    private static final Pattern BTIH = Pattern.compile("urn:btih:([0-9a-fA-F]{40}|[a-zA-Z2-7]{32})");
+    private static final String[] VIDEO_EXT = {
+            "mp4", "mkv", "avi", "mov", "wmv", "flv", "ts", "m2ts", "webm", "mpg", "mpeg", "rmvb", "m4v", "3gp"
+    };
+
+    private Engine(Context c) {
+        app = c;
+        File ext = c.getExternalFilesDir(null);
+        if (ext == null) ext = c.getFilesDir();
+        root = new File(ext, "downloads");
+        if (!root.exists()) root.mkdirs();
+        loadTasks();
+        startWorker();
+    }
+
+    /* ---------------- 任务表持久化 ---------------- */
+
+    private File tasksFile() {
+        return new File(app.getFilesDir(), "tasks.json");
+    }
+
+    private void loadTasks() {
+        try {
+            String s = IoUtil.readText(tasksFile());
+            if (s == null) return;
+            JSONArray arr = new JSONArray(s);
+            for (int i = 0; i < arr.length(); i++) {
+                Task t = Task.from(arr.getJSONObject(i));
+                if (t != null && !TextUtils.isEmpty(t.magnet)) tasks.add(t);
+            }
+        } catch (Throwable e) {
+            Log.w(TAG, "读取任务失败 " + e);
+        }
+    }
+
+    private void saveTasks() {
+        try {
+            JSONArray arr = new JSONArray();
+            synchronized (tasks) {
+                for (Task t : tasks) arr.put(t.toJson());
+            }
+            FileOutputStream fo = new FileOutputStream(tasksFile());
+            fo.write(arr.toString().getBytes(StandardCharsets.UTF_8));
+            fo.close();
+        } catch (Throwable e) {
+            Log.w(TAG, "保存任务失败 " + e);
+        }
+    }
+
+    /* ---------------- 工作线程 ---------------- */
+
+    private void startWorker() {
+        worker = new Thread(() -> {
+            while (true) {
+                try {
+                    Runnable r = jobs.poll(900, TimeUnit.MILLISECONDS);
+                    if (r != null) {
+                        try {
+                            r.run();
+                        } catch (Throwable e) {
+                            Log.w(TAG, "job fail " + e);
+                        }
+                    }
+                    if (sm != null) doSnapshot();
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+        }, "engine-worker");
+        worker.start();
+        jobs.offer(this::startSession);
+    }
+
+    private void startSession() {
+        if (sm != null) return;
+        try {
+            SessionManager s = new SessionManager();
+            s.start();
+            s.downloadRateLimit(0);
+            sm = s;
+            synchronized (tasks) {
+                for (Task t : tasks) attach(t);
+            }
+        } catch (Throwable e) {
+            Log.e(TAG, "会话启动失败", e);
+        }
+    }
+
+    public void ensureStarted() {
+        if (sm == null) jobs.offer(this::startSession);
+    }
+
+    private void attach(Task t) {
+        if (sm == null || t == null) return;
+        try {
+            TorrentHandle th = t.hash != null && !TextUtils.isEmpty(t.hash)
+                    ? sm.find(new Sha1Hash(t.hash)) : null;
+            if (th != null && th.isValid()) return;
+            if (!TextUtils.isEmpty(t.magnet)) {
+                sm.download(t.magnet, root);
+            } else if (!TextUtils.isEmpty(t.torrent)) {
+                File tf = new File(t.torrent);
+                if (!tf.exists()) return;
+                TorrentInfo ti = new TorrentInfo(tf);
+                if (TextUtils.isEmpty(t.hash)) t.hash = ti.infoHash().toHex();
+                sm.download(ti, root);
+            } else {
+                return;
+            }
+            // 边下边播依赖顺序下载；刚加的句柄可能还查不到，交给每秒快照兜底
+            TorrentHandle h1 = TextUtils.isEmpty(t.hash) ? null : sm.find(new Sha1Hash(t.hash));
+            if (h1 != null && h1.isValid()) enableSequential(h1, keyOf(t));
+            if (t.paused) {
+                TorrentHandle h2 = TextUtils.isEmpty(t.hash) ? null : sm.find(new Sha1Hash(t.hash));
+                if (h2 != null && h2.isValid()) h2.pause();
+            }
+        } catch (Throwable e) {
+            Log.w(TAG, "attach fail " + e);
+        }
+    }
+
+    /** 导入 .torrent 文件（网页下载下来的种子） */
+    public void addTorrent(byte[] data, Cb<String> cb) {
+        try {
+            TorrentInfo ti = new TorrentInfo(data);
+            String hash = ti.infoHash().toHex();
+            if (find(hash) != null) {
+                cb.run("这个种子已经在下载列表里了");
+                return;
+            }
+            File dir = new File(app.getFilesDir(), "torrents");
+            if (!dir.exists()) dir.mkdirs();
+            File tf = new File(dir, hash + ".torrent");
+            java.io.FileOutputStream fo = new java.io.FileOutputStream(tf);
+            fo.write(data);
+            fo.close();
+
+            Task t = new Task();
+            t.hash = hash;
+            t.name = ti.name();
+            t.torrent = tf.getAbsolutePath();
+            t.added = System.currentTimeMillis();
+            synchronized (tasks) {
+                tasks.add(0, t);
+            }
+            saveTasks();
+            jobs.offer(() -> attach(t));
+            cb.run(null);
+        } catch (Throwable e) {
+            cb.run("种子文件解析失败：" + e.getMessage());
+        }
+    }
+
+    /* ---------------- 快照 ---------------- */
+
+    private void doSnapshot() {
+        Map<String, Snap> next = new HashMap<>();
+        List<Task> copy;
+        synchronized (tasks) {
+            copy = new ArrayList<>(tasks);
+        }
+        for (Task t : copy) {
+            Snap s = new Snap();
+            try {
+                TorrentHandle th = t.hash != null ? sm.find(new Sha1Hash(t.hash)) : null;
+                if (th != null && th.isValid()) {
+                    com.frostwire.jlibtorrent.TorrentStatus st = th.status();
+                    if (st != null) {
+                        s.hasMeta = st.hasMetadata();
+                        s.progress = st.progress();
+                        s.dl = st.downloadRate();
+                        s.ul = st.uploadRate();
+                        s.peers = st.numPeers();
+                        s.done = st.totalDone();
+                        s.total = st.total();
+                        s.finished = st.isFinished();
+                        s.paused = t.paused;
+                        s.state = stateText(st);
+                        if (!seqApplied.contains(keyOf(t))) enableSequential(th, keyOf(t));
+                        String nm = st.name();
+                        if (!TextUtils.isEmpty(nm) && !nm.equals(t.name)) {
+                            t.name = nm;
+                            saveTasks();
+                        }
+                    }
+                } else {
+                    s.state = "连接中";
+                }
+            } catch (Throwable e) {
+                s.state = "异常";
+            }
+            next.put(keyOf(t), s);
+        }
+        synchronized (snaps) {
+            snaps.clear();
+            snaps.putAll(next);
+        }
+    }
+
+    private static String stateText(com.frostwire.jlibtorrent.TorrentStatus st) {
+        if (st.isFinished()) return "已完成";
+        if (st.isSeeding()) return "做种中";
+        if (!st.hasMetadata()) return "获取元数据";
+        com.frostwire.jlibtorrent.TorrentStatus.State s = st.state();
+        if (s == null) return "下载中";
+        switch (s) {
+            case DOWNLOADING_METADATA:
+                return "获取元数据";
+            case DOWNLOADING:
+                return "下载中";
+            case FINISHED:
+                return "已完成";
+            case SEEDING:
+                return "做种中";
+            case ALLOCATING:
+                return "分配空间";
+            case CHECKING_RESUME_DATA:
+                return "校验数据";
+            case CHECKING_FILES:
+                return "校验文件";
+            default:
+                return "连接中";
+        }
+    }
+
+    private static String keyOf(Task t) {
+        if (t.hash != null) return t.hash;
+        return Integer.toHexString(t.magnet.hashCode());
+    }
+
+    public Snap snapOf(Task t) {
+        synchronized (snaps) {
+            Snap s = snaps.get(keyOf(t));
+            return s == null ? new Snap() : s;
+        }
+    }
+
+    public long totalDownRate() {
+        long v = 0;
+        synchronized (snaps) {
+            for (Snap s : snaps.values()) v += s.dl;
+        }
+        return v;
+    }
+
+    /* ---------------- 对外操作 ---------------- */
+
+    public List<Task> tasks() {
+        synchronized (tasks) {
+            return new ArrayList<>(tasks);
+        }
+    }
+
+    public Task find(String hash) {
+        synchronized (tasks) {
+            for (Task t : tasks) if (hash != null && hash.equals(t.hash)) return t;
+        }
+        return null;
+    }
+
+    /** 添加磁力链接，成功回调返回任务；失败返回提示文案 */
+    public void add(String uri, Cb<String> err) {
+        String u = uri == null ? "" : uri.trim();
+        if (TextUtils.isEmpty(u)) {
+            err.run("请先粘贴磁力链接");
+            return;
+        }
+        int mi = u.toLowerCase(Locale.ROOT).indexOf("magnet:");
+        if (mi > 0) u = u.substring(mi);
+        if (!u.toLowerCase(Locale.ROOT).startsWith("magnet:")) {
+            err.run("目前只支持 magnet: 磁力链接，或导入 .torrent 种子文件");
+            return;
+        }
+        String hash = hashOf(u);
+        if (hash == null) {
+            err.run("链接里没找到 info hash，检查一下是否完整");
+            return;
+        }
+        Task dup = find(hash);
+        if (dup != null) {
+            err.run("这个资源已经在列表里了");
+            return;
+        }
+        Task t = new Task();
+        t.magnet = u;
+        t.hash = hash;
+        t.name = dnOf(u);
+        t.added = System.currentTimeMillis();
+        synchronized (tasks) {
+            tasks.add(0, t);
+        }
+        saveTasks();
+        jobs.offer(() -> attach(t));
+        err.run(null);
+    }
+
+    public void toggle(Task t) {
+        t.paused = !t.paused;
+        saveTasks();
+        jobs.offer(() -> {
+            try {
+                TorrentHandle th = t.hash != null ? sm.find(new Sha1Hash(t.hash)) : null;
+                if (th == null || !th.isValid()) {
+                    attach(t);
+                    return;
+                }
+                if (t.paused) th.pause();
+                else th.resume();
+            } catch (Throwable e) {
+                Log.w(TAG, "toggle fail " + e);
+            }
+        });
+    }
+
+    public void pauseAll() {
+        pausedAll = true;
+        jobs.offer(() -> {
+            for (Task t : tasks()) {
+                t.paused = true;
+                try {
+                    TorrentHandle th = t.hash != null ? sm.find(new Sha1Hash(t.hash)) : null;
+                    if (th != null && th.isValid()) th.pause();
+                } catch (Throwable ignored) {
+                }
+            }
+            saveTasks();
+        });
+    }
+
+    public void removeTask(Task t, boolean deleteFiles) {
+        synchronized (tasks) {
+            tasks.remove(t);
+        }
+        saveTasks();
+        jobs.offer(() -> {
+            try {
+                TorrentHandle th = t.hash != null ? sm.find(new Sha1Hash(t.hash)) : null;
+                if (th != null && th.isValid()) {
+                    sm.remove(th);
+                }
+            } catch (Throwable e) {
+                Log.w(TAG, "remove fail " + e);
+            }
+            if (deleteFiles) {
+                String nm = t.name;
+                if (!TextUtils.isEmpty(nm)) IoUtil.deleteRecursive(new File(root, nm));
+            }
+        });
+    }
+
+    /** 读取任务内的文件列表（需要已拿到元数据） */
+    public void filesOf(Task t, Cb<List<FileRow>> cb) {
+        jobs.offer(() -> {
+            List<FileRow> out = new ArrayList<>();
+            Map<Integer, String> cache = new HashMap<>();
+            try {
+                TorrentHandle th = t.hash != null ? sm.find(new Sha1Hash(t.hash)) : null;
+                if (th != null && th.isValid()) {
+                    TorrentInfo ti = th.torrentFile();
+                    if (ti != null) {
+                        FileStorage fs = ti.files();
+                        int n = fs == null ? 0 : fs.numFiles();
+                        for (int i = 0; i < n; i++) {
+                            FileRow r = new FileRow();
+                            r.idx = i;
+                            r.path = fs.filePath(i);
+                            r.name = fs.fileName(i);
+                            r.size = fs.fileSize(i);
+                            r.video = isVideo(r.path);
+                            out.add(r);
+                            cache.put(i, r.path);
+                        }
+                    }
+                }
+            } catch (Throwable e) {
+                Log.w(TAG, "files fail " + e);
+            }
+            synchronized (pathCache) {
+                if (!cache.isEmpty()) pathCache.put(keyOf(t), cache);
+            }
+            ui.post(() -> cb.run(out));
+        });
+    }
+
+    /** 播放时把该文件的下载优先级提到最高，边下边播更顺 */
+    public void boostFile(Task t, int idx) {
+        jobs.offer(() -> {
+            try {
+                TorrentHandle th = t.hash != null ? sm.find(new Sha1Hash(t.hash)) : null;
+                if (th == null || !th.isValid()) return;
+                TorrentInfo ti = th.torrentFile();
+                if (ti == null) return;
+                int n = ti.numFiles();
+                Priority[] ps = new Priority[n];
+                for (int i = 0; i < n; i++) ps[i] = Priority.IGNORE;
+                if (idx >= 0 && idx < n) ps[idx] = Priority.SEVEN;
+                th.prioritizeFiles(ps);
+            } catch (Throwable e) {
+                Log.w(TAG, "boost fail " + e);
+            }
+        });
+    }
+
+    /** 开顺序下载：播放时优先拿到「当前文件从头往后」的数据；老版本 jar 没这个方法就跳过 */
+    private void enableSequential(TorrentHandle th, String key) {
+        try {
+            java.lang.reflect.Method m = TorrentHandle.class.getMethod("setSequentialDownload", boolean.class);
+            m.invoke(th, true);
+        } catch (Throwable e) {
+            Log.w(TAG, "顺序下载开关不可用：" + e);
+        } finally {
+            // 不管成没成，只尝试一次，别每秒都碰
+            if (key != null) seqApplied.add(key);
+        }
+    }
+
+    /** 撤销「只下当前集」：所有文件恢复默认优先级，整包一起下 */
+    public void restoreAll(Task t) {
+        jobs.offer(() -> {
+            try {
+                TorrentHandle th = t.hash != null ? sm.find(new Sha1Hash(t.hash)) : null;
+                if (th == null || !th.isValid()) return;
+                TorrentInfo ti = th.torrentFile();
+                if (ti == null) return;
+                int n = ti.numFiles();
+                if (n <= 0) return;
+                Priority[] ps = new Priority[n];
+                for (int i = 0; i < n; i++) ps[i] = Priority.FOUR;
+                th.prioritizeFiles(ps);
+                seqApplied.remove(keyOf(t));
+            } catch (Throwable e) {
+                Log.w(TAG, "restore fail " + e);
+            }
+        });
+    }
+
+    /** 是否还有没下完的任务：前台服务只在真的有活时挂着 */
+    public boolean hasActiveDownloads() {
+        List<Task> copy;
+        synchronized (tasks) {
+            copy = new ArrayList<>(tasks);
+        }
+        for (Task t : copy) {
+            if (t.paused) continue;
+            Snap s = snapOf(t);
+            if (!s.finished && s.progress < 0.999f) return true;
+        }
+        return false;
+    }
+
+    /** 本机文件路径：优先用缓存的相对路径，避免在界面线程碰 jlibtorrent 对象 */
+    public File localFile(Task t, int idx) {
+        try {
+            String rel = null;
+            synchronized (pathCache) {
+                Map<Integer, String> m = pathCache.get(keyOf(t));
+                if (m != null) rel = m.get(idx);
+            }
+            if (rel == null) {
+                TorrentHandle th = t.hash != null ? sm.find(new Sha1Hash(t.hash)) : null;
+                if (th == null || !th.isValid()) return null;
+                TorrentInfo ti = th.torrentFile();
+                if (ti == null) return null;
+                rel = ti.files().filePath(idx);
+            }
+            if (rel == null) return null;
+            File f = new File(root, rel);
+            if (f.exists()) return f;
+            // 单文件种子有时直接落在根目录
+            File flat = new File(root, new File(rel).getName());
+            return flat.exists() ? flat : f;
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    /* ---------------- 边下边播用的几何信息 ---------------- */
+
+    /** 文件在种子里的起点、大小、分片长度：{offset, size, pieceLen} */
+    public long[] fileGeom(Task t, int idx) {
+        try {
+            TorrentHandle th = t.hash != null ? sm.find(new Sha1Hash(t.hash)) : null;
+            if (th == null || !th.isValid()) return null;
+            TorrentInfo ti = th.torrentFile();
+            if (ti == null) return null;
+            FileStorage fs = ti.files();
+            if (fs == null || idx < 0 || idx >= fs.numFiles()) return null;
+            return new long[]{fs.fileOffset(idx), fs.fileSize(idx), ti.pieceLength()};
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    /** 某个文件位置所在的这一片数据是否已经到手 */
+    public boolean haveAt(Task t, int idx, long filePos) {
+        try {
+            TorrentHandle th = t.hash != null ? sm.find(new Sha1Hash(t.hash)) : null;
+            if (th == null || !th.isValid()) return false;
+            TorrentInfo ti = th.torrentFile();
+            if (ti == null) return false;
+            FileStorage fs = ti.files();
+            if (fs == null) return false;
+            long off = fs.fileOffset(idx);
+            long piece = (off + filePos) / ti.pieceLength();
+            return th.havePiece((int) piece);
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
+    /** 已下载字节数 / 总大小：{done, size} */
+    public long[] fileProgress(Task t, int idx) {
+        try {
+            TorrentHandle th = t.hash != null ? sm.find(new Sha1Hash(t.hash)) : null;
+            if (th == null || !th.isValid()) return null;
+            TorrentInfo ti = th.torrentFile();
+            if (ti == null) return null;
+            FileStorage fs = ti.files();
+            if (fs == null || idx < 0 || idx >= fs.numFiles()) return null;
+            long[] prog = th.fileProgress();
+            long done = (prog != null && idx < prog.length) ? prog[idx] : 0;
+            return new long[]{done, fs.fileSize(idx)};
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    /* ---------------- 工具 ---------------- */
+
+    public static boolean isVideo(String path) {
+        if (path == null) return false;
+        int i = path.lastIndexOf('.');
+        if (i < 0) return false;
+        String ext = path.substring(i + 1).toLowerCase(Locale.ROOT);
+        for (String v : VIDEO_EXT) if (v.equals(ext)) return true;
+        return false;
+    }
+
+    public static String dnOf(String magnet) {
+        try {
+            int i = magnet.indexOf("dn=");
+            if (i < 0) return "";
+            String rest = magnet.substring(i + 3);
+            int amp = rest.indexOf('&');
+            if (amp >= 0) rest = rest.substring(0, amp);
+            return java.net.URLDecoder.decode(rest, "UTF-8");
+        } catch (Throwable e) {
+            return "";
+        }
+    }
+
+    public static String hashOf(String magnet) {
+        if (magnet == null) return null;
+        Matcher m = BTIH.matcher(magnet);
+        if (!m.find()) return null;
+        String raw = m.group(1);
+        if (raw.length() == 40) return raw.toLowerCase(Locale.ROOT);
+        byte[] b = base32(raw);
+        if (b == null || b.length != 20) return null;
+        StringBuilder sb = new StringBuilder();
+        for (byte x : b) sb.append(String.format("%02x", x));
+        return sb.toString();
+    }
+
+    private static byte[] base32(String s) {
+        String abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+        int bits = 0;
+        int value = 0;
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        for (char c : s.toUpperCase(Locale.ROOT).toCharArray()) {
+            int idx = abc.indexOf(c);
+            if (idx < 0) return null;
+            value = (value << 5) | idx;
+            bits += 5;
+            if (bits >= 8) {
+                out.write((value >>> (bits - 8)) & 0xFF);
+                bits -= 8;
+            }
+        }
+        return out.toByteArray();
+    }
+
+    public static String sizeText(long b) {
+        if (b <= 0) return "0 B";
+        String[] u = {"B", "KB", "MB", "GB", "TB"};
+        int i = 0;
+        double v = b;
+        while (v >= 1024 && i < u.length - 1) {
+            v /= 1024;
+            i++;
+        }
+        return String.format(Locale.ROOT, i == 0 ? "%.0f %s" : "%.2f %s", v, u[i]);
+    }
+
+    public static String rateText(long bps) {
+        if (bps <= 0) return "0 KB/s";
+        return sizeText(bps) + "/s";
+    }
+}
