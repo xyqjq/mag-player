@@ -27,6 +27,7 @@ mkdir -p "$BUILD_ROOT"
   --icon "$ROOT/desktop/icon.icns" \
   --osx-bundle-identifier com.magnet.cinema \
   --add-data "$ROOT/desktop/icon.ico:." \
+  --add-data "$ROOT/latest.json:." \
   --hidden-import libmpv_player \
   --paths "$ROOT/desktop" \
   --specpath "$BUILD_ROOT/spec" \
@@ -35,6 +36,10 @@ mkdir -p "$BUILD_ROOT"
   "$ROOT/desktop/main.py"
 
 APP="$BUILD_ROOT/dist/磁链影院.app"
+# libmpv 是 ctypes 动态加载的，PyInstaller 看不到；把 Homebrew 的
+# libmpv + ffmpeg/libass/libplacebo 等依赖一起收进 Frameworks。
+"$PY" "$ROOT/desktop/bundle_libmpv.py" "$APP/Contents/Frameworks"
+
 xattr -cr "$APP"
 xattr -c "$APP"
 
@@ -53,4 +58,4 @@ ditto --norsrc --noextattr "$BUILD_ROOT/磁链影院.dmg" "$ROOT/dist/磁链影�
 
 echo
 echo "完成："
-echo "  dist/磁链影院.dmg（内含已签名的 磁链影院.app）"
+echo "  dist/磁链影院.dmg（内含已签名的 磁链影院.app，已自带 libmpv/FFmpeg）"

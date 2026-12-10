@@ -8,6 +8,7 @@ import ctypes
 import os
 import sys
 import threading
+import time
 from ctypes import (CFUNCTYPE, POINTER, Structure, Union, byref, c_char_p, c_double,
                     c_int, c_int64, c_void_p, cast)
 
@@ -137,6 +138,8 @@ class MpvCore:
         self.ok = True
         self._started = False
         self._played = False
+        self._started = False
+        self._load_t = 0.0
         self._lock = threading.RLock()
         cfg = settings or {}
         self.tenbit = bool(cfg.get("tenbit_output", False))
@@ -224,12 +227,18 @@ class MpvCore:
 
     def load(self, url: str):
         self._started = True
+        self._load_t = time.time()
         return self.command("loadfile", url, "replace")
 
     def alive(self) -> bool:
         if self._dead or not self.h:
             return False
-        if self._played and self.get("idle-active", False):
+        idle = bool(self.get("idle-active", False))
+        if self._played and idle:
+            return False
+        # 打开失败（404/坏文件）时 mpv 会回到 idle，但 time-pos 始终为 0；
+        # 给加载留 2 秒宽限，避免刚 load 时 idle 的瞬间误判。
+        if self._started and idle and time.time() - self._load_t > 2.0:
             return False
         return True
 

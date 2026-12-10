@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import webbrowser
 from pathlib import Path
 
@@ -65,6 +66,88 @@ def app_data_dir() -> Path:
 
 DATA_DIR = app_data_dir()
 
+import secrets_store
+secrets_store.configure(DATA_DIR)
+
+
+def _install_crash_log():
+    """windowed 版崩溃时窗口直接没了；把 traceback 追加到 data/crash.log。"""
+    log = DATA_DIR / "crash.log"
+
+    def append(text: str):
+        try:
+            log.parent.mkdir(parents=True, exist_ok=True)
+            with log.open("a", encoding="utf-8") as f:
+                f.write(time.strftime("[%Y-%m-%d %H:%M:%S]\n") + text + "\n")
+        except Exception:
+            pass
+
+    def hook(tp, value, tb):
+        append("".join(traceback.format_exception(tp, value, tb)))
+        sys.__excepthook__(tp, value, tb)
+
+    def thread_hook(args):
+        append("".join(traceback.format_exception(args.exc_type, args.exc_value,
+                                                  args.exc_traceback)))
+
+    sys.excepthook = hook
+    threading.excepthook = thread_hook
+
+
+_install_crash_log()
+
+
+def _ver_tuple(v: str):
+    try:
+        return tuple(int(x) for x in str(v).strip().lstrip("v").split("."))
+    except Exception:
+        return (0,)
+
+
+def check_update(parent=None, manual=False):
+    """读随包 latest.json，比较版本；每天最多自动提示一次。"""
+    try:
+        import json as _json
+        p = None
+        for cand in (res("latest.json"), BASE / "latest.json"):
+            if cand.exists():
+                p = cand
+                break
+        if p is None:
+            if manual:
+                QMessageBox.information(parent, "检查更新", "没有找到 latest.json，无法检查更新。")
+            return
+        data = _json.loads(p.read_text("utf-8"))
+        latest = str(data.get("desktop_version") or "")
+        if not latest or _ver_tuple(latest) <= _ver_tuple(VERSION):
+            if manual:
+                QMessageBox.information(parent, "检查更新", f"当前已是最新版本（{VERSION}）。")
+            return
+        engine = getattr(parent, "engine", None)
+        if not manual and engine is not None:
+            try:
+                if time.time() - float(engine.cfg.get("update_check_ts") or 0) < 86400:
+                    return
+                engine.cfg["update_check_ts"] = time.time()
+                engine.save_cfg()
+            except Exception:
+                pass
+        url = data.get("desktop") or data.get("desktop_backup") or ""
+        notes = (data.get("notes") or "").strip()
+        text = f"发现新版本 {latest}（当前 {VERSION}）。"
+        if notes:
+            text += "\n\n" + notes[:600]
+        text += "\n\n现在打开下载页吗？"
+        if QMessageBox.question(parent, "发现新版本", text,
+                                QMessageBox.Yes | QMessageBox.No,
+                                QMessageBox.Yes) == QMessageBox.Yes and url:
+            import webbrowser as _wb
+            _wb.open(url)
+    except Exception:
+        if manual:
+            QMessageBox.warning(parent, "检查更新", "检查更新失败，请稍后再试。")
+
+
 
 def res(*parts) -> Path:
     """开发目录、PyInstaller 的 _MEIPASS、macOS .app 的 Resources 都找一遍。"""
@@ -85,6 +168,7 @@ def res(*parts) -> Path:
 def mpv_candidates() -> list[Path]:
     """所有会尝试的 mpv 位置，按优先级排列。"""
     cands: list[Path] = [
+        res("mpv"),
         res("mpv", "mpv.exe"),
         res("mpv", "mpv"),
         res("mpv", "mpv.app", "Contents", "MacOS", "mpv"),
@@ -344,11 +428,16 @@ class SitePanel(QWidget):
                      "字幕站可以直接拿片子名去搜。")
         tip.setObjectName("dim")
         tip.setWordWrap(True)
+        legal = QLabel("以上站点由第三方运营，本软件只提供索引/打开入口，不托管、不存储任何影片；"
+                       "请自行确认内容合法性并遵守当地法律。默认站点可自行删除或替换。")
+        legal.setObjectName("dim")
+        legal.setWordWrap(True)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(10, 10, 10, 10)
         lay.setSpacing(8)
         lay.addWidget(tip)
+        lay.addWidget(legal)
         lay.addLayout(row1)
         lay.addWidget(self.table, 1)
         lay.addLayout(row2)
@@ -724,12 +813,20 @@ class MainWindow(QWidget):
         self._clip_timer.start(2500)
 
         self.rows: list[dict] = []
+        self._selected_key = ""
+        self._filling = False
+        self.table.itemSelectionChanged.connect(self._remember_selection)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
         self.timer.start(1000)
+        self._sync_busy = False
+        self.sync_timer = QTimer(self)
+        self.sync_timer.timeout.connect(self._periodic_sync)
+        self.sync_timer.start(10 * 60 * 1000)
         self.refresh()
         threading.Thread(target=self._auto_sync, daemon=True).start()
         QTimer.singleShot(500, self._maybe_first_run)
+        QTimer.singleShot(3000, lambda: check_update(self))
 
     # ---------------- 教程
     def _maybe_first_run(self):
@@ -940,20 +1037,34 @@ class MainWindow(QWidget):
         self.chip_dht.setText(f"DHT {dht}")
         self.status.setText(f"任务 {len(data)} · 下载目录 {self.engine.dl_dir}")
 
+    def _remember_selection(self):
+        if self._filling:
+            return
+        r = self.table.currentRow()
+        if 0 <= r < len(self.rows):
+            self._selected_key = str(self.rows[r].get("key") or "")
+
     def _fill_table(self, data):
-        sel = self.table.currentRow()
-        self.table.setRowCount(len(data))
-        for r, it in enumerate(data):
-            self._set(r, 0, it.get("name") or it.get("key", ""))
-            self._set(r, 1, ("已暂停 · " if it.get("paused") else "") + str(it.get("state") or ""))
-            self._set(r, 2, f"{it.get('progress', 0):.1f}%")
-            self._set(r, 3, human_rate(it.get("rate", 0)) if it.get("rate") else "-")
-            self._set(r, 4, human_size(it.get("size", 0)))
-            self._set(r, 5, f"{it.get('peers', 0)} / {it.get('seeds', 0)} 种")
-        if 0 <= sel < len(data):
-            self.table.selectRow(sel)
-        elif data:
-            self.table.selectRow(0)
+        keep = self._selected_key
+        self._filling = True
+        self.table.blockSignals(True)
+        try:
+            self.table.setRowCount(len(data))
+            for r, it in enumerate(data):
+                self._set(r, 0, it.get("name") or it.get("key", ""))
+                self._set(r, 1, ("已暂停 · " if it.get("paused") else "") + str(it.get("state") or ""))
+                self._set(r, 2, f"{it.get('progress', 0):.1f}%")
+                self._set(r, 3, human_rate(it.get("rate", 0)) if it.get("rate") else "-")
+                self._set(r, 4, human_size(it.get("size", 0)))
+                self._set(r, 5, f"{it.get('peers', 0)} / {it.get('seeds', 0)} 种")
+            row = next((i for i, x in enumerate(data) if str(x.get("key") or "") == keep), -1)
+            if row < 0 and data:
+                row = 0
+            if row >= 0:
+                self.table.selectRow(row)
+        finally:
+            self.table.blockSignals(False)
+            self._filling = False
 
     def _set(self, r, c, text):
         item = QTableWidgetItem(str(text))
@@ -1019,10 +1130,16 @@ class MainWindow(QWidget):
         self.refresh()
 
     def open_dir(self):
+        d = str(self.engine.dl_dir)
         try:
-            subprocess.Popen(["explorer", str(self.engine.dl_dir)])
-        except Exception:
-            pass
+            if os.name == "nt":
+                os.startfile(d)  # type: ignore[attr-defined]
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", d])
+            else:
+                subprocess.Popen(["xdg-open", d])
+        except Exception as e:
+            QMessageBox.warning(self, "打不开目录", f"{d}\n{e}")
 
     def open_files(self):
         it = self.selected()
@@ -1040,6 +1157,25 @@ class MainWindow(QWidget):
             self.refresh()
 
     # ---------------- 同步
+    def _periodic_sync(self):
+        if self._sync_busy:
+            return
+        cfg = syncmod.normalize(self.engine.cfg.get("sync") or {})
+        if not (cfg.get("enabled") and cfg.get("user")):
+            return
+        self._sync_busy = True
+
+        def work():
+            try:
+                ok, msg = syncmod.sync_all(self.engine, self.history,
+                                           self.movie_lib, self.site_store)
+            except Exception as e:
+                msg = f"后台同步失败：{e}"
+            self._sync_busy = False
+            QTimer.singleShot(0, lambda: self.status.setText(msg))
+
+        threading.Thread(target=work, daemon=True).start()
+
     def _auto_sync(self):
         cfg = syncmod.normalize(self.engine.cfg.get("sync") or {})
         try:
@@ -1060,12 +1196,10 @@ class MainWindow(QWidget):
                 p.close()
             except Exception:
                 pass
-        # 退出前同步一次（勾了「启用同步」才做）
+        # 退出时不再同步：网络差时 3 个文件 × 25s 会把窗口卡死。
+        # 同步改在启动时 + 每 10 分钟后台做一次；退出只保存本地数据。
         try:
-            cfg = syncmod.normalize(self.engine.cfg.get("sync") or {})
-            if cfg.get("enabled") and cfg.get("user"):
-                self.status.setText("正在同步…")
-                syncmod.sync_all(self.engine, self.history, self.movie_lib, self.site_store)
+            self.movie_lib.shutdown()
         except Exception:
             pass
         self.engine.shutdown()
@@ -1274,6 +1408,8 @@ class FilesDialog(QDialog):
             extra = "只下载当前这一集；其它文件已暂停，要整包就点「恢复整包下载」"
             cur = dlg.lbl_tip.text().strip()
             dlg.lbl_tip.setText((cur + "\n" if cur else "") + extra)
+        dlg.ended.connect(lambda: self._on_playback_ended(dlg, idx))
+        dlg.failed.connect(lambda msg: self._on_playback_failed(dlg, msg))
         dlg.setAttribute(Qt.WA_DeleteOnClose, True)
         dlg.show()
         parent = self.parent()
@@ -1281,6 +1417,27 @@ class FilesDialog(QDialog):
             parent.players.append(dlg)
             dlg.destroyed.connect(lambda *_: parent.players.remove(dlg)
                                   if dlg in parent.players else None)
+
+    def _on_playback_ended(self, dlg, idx):
+        try:
+            dlg.close()
+        except Exception:
+            pass
+        nxt = next((x for x in self.files
+                    if x.get("video") and int(x.get("index", -1)) > idx), None)
+        if nxt is not None:
+            for row, f in enumerate(self.files):
+                if f is nxt:
+                    self.table.selectRow(row)
+                    break
+            QTimer.singleShot(150, self.play_selected)
+
+    def _on_playback_failed(self, dlg, msg):
+        try:
+            dlg.close()
+        except Exception:
+            pass
+        QMessageBox.warning(self, "播放失败", msg + "\n\n可以稍后再试，或换一个文件。")
 
     def _report(self, idx, f):
         key, task_name, magnet = self.key, self.task_name, self.magnet
@@ -1441,6 +1598,22 @@ class SettingsDialog(QDialog):
         self.chk_spdif.setChecked(bool(cfg.get("audio_passthrough", False)))
         self.chk_exclusive = QCheckBox("音频独占（避免被其它程序抢占）")
         self.chk_exclusive.setChecked(bool(cfg.get("audio_exclusive", False)))
+        self.chk_translate = QCheckBox("允许在线字幕翻译（文本会发送到 MyMemory 免费接口）")
+        self.chk_translate.setChecked(bool(cfg.get("allow_online_translate", False)))
+        # 放在音频选项之后（self.chk_exclusive 已加入布局的位置）
+
+        self.net_mode = QComboBox()
+        self.net_mode.addItem("公网（可被 peer 连接；自动 UPnP/NAT-PMP 端口映射）", "public")
+        self.net_mode.addItem("仅本机/局域网（不连公网 DHT，不做端口映射）", "local")
+        self.net_mode.addItem("离线（只连手动添加的 peer，不监听）", "off")
+        _mode = str(cfg.get("network_mode") or "public")
+        for i in range(self.net_mode.count()):
+            if self.net_mode.itemData(i) == _mode:
+                self.net_mode.setCurrentIndex(i)
+                break
+        self.net_mode.setToolTip(
+            "公网模式会向路由器请求端口映射，并在 DHT 上公开你的 IP；\n"
+            "不想做种/被连接时选「仅本机」或「离线」。")
 
         # 多设备同步：单独一页，跟截图里的结构一致
         self.sync_info = QLabel("")
@@ -1448,6 +1621,9 @@ class SettingsDialog(QDialog):
         self.sync_info.setWordWrap(True)
         btn_sync = QPushButton("多设备同步…")
         btn_sync.clicked.connect(self.open_sync)
+        btn_update = QPushButton("检查更新")
+        btn_update.setObjectName("ghost")
+        btn_update.clicked.connect(lambda: check_update(self.parent(), manual=True))
         self.refresh_sync_info()
 
         tip = QLabel("限速填 0 表示不限（单位 KB/s）。")
@@ -1470,6 +1646,7 @@ class SettingsDialog(QDialog):
         root.addWidget(QLabel("多设备同步（WebDAV / 坚果云）"))
         root.addWidget(self.sync_info)
         root.addWidget(btn_sync)
+        root.addWidget(btn_update)
         root.addSpacing(4)
         root.addWidget(tip)
         lim = QHBoxLayout()
@@ -1478,12 +1655,16 @@ class SettingsDialog(QDialog):
         lim.addWidget(QLabel("上传限速 KB/s"))
         lim.addWidget(self.up_limit)
         root.addLayout(lim)
+        root.addSpacing(8)
+        root.addWidget(QLabel("网络"))
+        root.addWidget(self.net_mode)
         root.addSpacing(10)
         root.addWidget(QLabel("播放"))
         root.addWidget(self.chk_hdr)
         root.addWidget(self.chk_10bit)
         root.addWidget(self.chk_spdif)
         root.addWidget(self.chk_exclusive)
+        root.addWidget(self.chk_translate)
         root.addStretch(1)
         root.addLayout(bar)
 
@@ -1511,23 +1692,25 @@ class SettingsDialog(QDialog):
 
     def save(self):
         cfg = self.engine.cfg
-        new_dir = Path(self.dir_edit.text().strip() or str(self.engine.dl_dir))
-        cfg["download_dir"] = str(new_dir)
         try:
-            cfg["max_download_rate"] = int(self.down_limit.text().strip() or 0)
-            cfg["max_upload_rate"] = int(self.up_limit.text().strip() or 0)
-        except Exception:
-            cfg["max_download_rate"] = 0
-            cfg["max_upload_rate"] = 0
+            down = max(0, int(self.down_limit.text().strip() or 0))
+            up = max(0, int(self.up_limit.text().strip() or 0))
+        except ValueError:
+            QMessageBox.warning(self, "限速无效", "限速请填 0 或正整数（单位 KB/s）。")
+            return
+        new_dir = Path(self.dir_edit.text().strip() or str(self.engine.dl_dir)).expanduser()
+        if not self.engine.set_download_dir(str(new_dir)):
+            QMessageBox.warning(self, "下载目录不可用",
+                                f"无法创建或写入：{new_dir}\n请换一个目录。")
+            return
+        self.engine.set_rate_limits(down, up)
+        self.engine.set_network_mode(str(self.net_mode.currentData() or "public"))
         cfg["hdr_tone_mapping"] = bool(self.chk_hdr.isChecked())
         cfg["tenbit_output"] = bool(self.chk_10bit.isChecked())
         cfg["audio_passthrough"] = bool(self.chk_spdif.isChecked())
         cfg["audio_exclusive"] = bool(self.chk_exclusive.isChecked())
+        cfg["allow_online_translate"] = bool(self.chk_translate.isChecked())
         self.engine.save_cfg()
-        try:
-            new_dir.mkdir(parents=True, exist_ok=True)
-        except Exception:
-            pass
         self.accept()
 
 

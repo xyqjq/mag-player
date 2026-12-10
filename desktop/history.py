@@ -9,6 +9,9 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from secrets_store import get_password, set_password
+from storage import atomic_write_json, load_json_with_backup
+
 MAX_ITEMS = 800
 
 
@@ -20,13 +23,13 @@ class History:
         self.load()
 
     def load(self):
+        data, recovered = load_json_with_backup(self.path, {})
+        items = data.get("items") if isinstance(data, dict) else data
         try:
-            if self.path.exists():
-                data = json.loads(self.path.read_text("utf-8"))
-                items = data.get("items") if isinstance(data, dict) else data
-                self.items = [x for x in (items or []) if isinstance(x, dict) and x.get("id")]
+            self.items = [x for x in (items or []) if isinstance(x, dict) and x.get("id")]
         except Exception:
             self.items = []
+        self._recovered = recovered
         self._sort()
 
     def _sort(self):
@@ -36,8 +39,8 @@ class History:
 
     def save(self):
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.path.write_text(json.dumps({"items": self.items}, ensure_ascii=False), "utf-8")
+            with self.lock:
+                atomic_write_json(self.path, {"items": self.items})
         except Exception:
             pass
 
@@ -100,7 +103,10 @@ def sync_now(history: History, cfg: dict):
     url = (cfg.get("url") or "").strip()
     if not url:
         return False, "先在设置里填一个 WebDAV 地址"
-    user, pwd = cfg.get("user") or "", cfg.get("pass") or ""
+    user = cfg.get("user") or ""
+    pwd = cfg.get("pass") or get_password(user)
+    if cfg.get("pass") and not get_password(user):
+        set_password(user, cfg.get("pass") or "")
     remote = []
     try:
         raw = _dav(url, user, pwd, "GET")

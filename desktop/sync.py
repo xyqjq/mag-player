@@ -19,6 +19,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import secrets_store
+
 DEFAULT_URL = "https://dav.jianguoyun.com/dav/"
 DEFAULT_FOLDER = "磁链影院"
 UA = "MagnetCinema-Desktop/2.4"
@@ -35,6 +37,21 @@ def default_cfg() -> dict:
             "folder": DEFAULT_FOLDER, "user": "", "pass": "",
             "items": {"history": True, "favorites": True, "sites": True},
             "last_sync": 0}
+
+
+def password_for(cfg: dict) -> str:
+    """取 WebDAV 密码：优先系统钥匙串；旧版明文 pass 自动迁移并清掉。"""
+    user = (cfg or {}).get("user") or ""
+    if not user:
+        return ""
+    pwd = secrets_store.get_password(user)
+    if pwd:
+        return pwd
+    legacy = (cfg or {}).get("pass") or ""
+    if legacy:
+        secrets_store.set_password(user, legacy)
+        return legacy
+    return ""
 
 
 def normalize(cfg: dict) -> dict:
@@ -174,10 +191,13 @@ def sync_all(engine, history, library, sites, only: str | None = None) -> tuple[
     """同步所有勾选内容。only 可传 "history"/"favorites"/"sites" 只同步一项。"""
     raw = (engine.cfg.get("sync") or {})
     cfg = normalize(raw)
+    cfg["pass"] = password_for(cfg)
     if not cfg.get("url"):
         return False, "先在「多设备同步」里填服务器地址"
     if not cfg.get("user"):
         return False, "先填坚果云账号和应用密码"
+    if not cfg.get("pass"):
+        return False, "没有取到应用密码：请重新填写（会保存到系统钥匙串）"
     try:
         ensure_folder(cfg)
     except urllib.error.HTTPError as e:
@@ -214,7 +234,13 @@ def sync_all(engine, history, library, sites, only: str | None = None) -> tuple[
         return False, f"同步失败：{e}"
 
     raw["last_sync"] = time.time()
-    engine.cfg["sync"] = raw if isinstance(raw, dict) else cfg
+    # 明文密码不落盘：迁移到钥匙串后从 config 删除
+    if isinstance(raw, dict):
+        raw.pop("pass", None)
+        engine.cfg["sync"] = raw
+    else:
+        engine.cfg["sync"] = cfg
+        engine.cfg["sync"].pop("pass", None)
     try:
         engine.save_cfg()
     except Exception:

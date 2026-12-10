@@ -7,6 +7,19 @@
 
 两端共用同一套播放记录格式，可以通过**坚果云 WebDAV**在多台设备间同步观看进度、收藏和站点。
 
+## 安全与隐私
+
+- WebDAV 密码不写进 `config.json`：macOS 存系统钥匙串，Windows 用 DPAPI 加密，Linux 用 `secret-tool`；
+  取不到系统凭据时才退回权限 `0600` 的 `secrets.json`，同步成功后会清掉旧的明文 `pass` 字段。
+- 收藏、播放记录、任务、站点、配置都走「临时文件 + fsync + 原子替换」，并保留 `.bak`；
+  主文件损坏时自动从备份恢复，避免崩溃/断电把整库清空。
+- 在线字幕翻译默认关闭；第一次点「翻译成中文」会弹窗说明文本将发送到 MyMemory，可在
+  「设置 → 播放 → 允许在线字幕翻译」里永久开启。
+- 内置的影视/字幕站点只是索引入口，内容由第三方站点提供；设置页有合规提示，站点可自行删除/替换。
+- BT 默认「公网」模式会做 UPnP/NAT-PMP 端口映射并加入 DHT；不想被连接/做种可在
+  「设置 → 网络」切到「仅本机/局域网」或「离线」。
+- 崩溃日志写到数据目录的 `crash.log`，不含密码；反馈问题时可以附上。
+
 ## 下载安装
 
 **[Gitee Release（推荐）](https://gitee.com/xyqjq/mag-player/releases)** ｜ **[GitHub 备份（镜像）](https://github.com/xyqjq/mag-player/releases)**
@@ -25,7 +38,7 @@
 - **边下边播**：只优先下载正在看的那一段，进度条拖到哪就补哪段数据。
 - 多文件种子默认**只下载当前播放的这一集**（省流量），文件页可以点「恢复整包下载」把其它文件也加入下载。
 - 播放器：暂停/快进快退、倍速、音量、全屏、独立窗口；音效预设（人声增强 / 低音增强 / 宽声场）。
-- 字幕：自动匹配同目录字幕，支持 `.srt` / `.vtt` 拖入；字号、颜色、描边、位置可调；可调用云翻译生成中文字幕。
+- 字幕：自动匹配同目录字幕，支持 SRT/VTT/ASS/SSA 文本字幕和 PGS(`.sup`)/VobSub(`.idx+.sub`) 图形字幕；字号、颜色、描边、位置可调；云翻译默认关闭，开启前会明确提示文本会发往第三方。
 - 电影库：按任务和下载目录聚合视频，自动抽帧生成海报，可收藏、改片名、换海报、只下这一部。
 - 播放记录：自动记录看到第几秒，换设备可以接着看；记录里带磁力链接，任务没了也能重建。
 - 站点收藏：一键把片名套进站点搜索模板，直接打开网页搜片/搜字幕。
@@ -81,7 +94,11 @@ render API**，把画面直接画进 Qt 的 `QOpenGLWindow`（用 `createWindowC
 
 ### 运行
 
-需要 macOS 14+（PySide6 6.12 的 wheel 最低要求 14.0）、Homebrew、Python 3.10–3.13
+**DMG 用户**：直接打开 `dist/磁链影院.dmg`，把 app 拖进「应用程序」即可；包内已带 libmpv /
+FFmpeg / mpv，不要求目标机装 Homebrew（首次启动仍可能弹防火墙提示）。当前是 ad-hoc 签名，
+Gatekeeper 若拦截，右键 → 打开。
+
+**源码运行**：需要 macOS 14+（PySide6 6.12 的 wheel 最低要求 14.0）、Homebrew、Python 3.10–3.13
 （本机验证 Apple Silicon M1 Pro + Python 3.12 + mpv 0.42）。
 
 1. 双击根目录的 **`安装-Mac.command`**：检查 macOS/Python 版本，自动 `brew install mpv`
@@ -127,6 +144,8 @@ macOS 打包版的用户数据（播放记录、电影库、站点、封面、�
 - Windows 可运行根目录的 `桌面端自检.bat`：依次跑 `--doctor`、`test_formats.py`、`test_play.py`；
   `--doctor` 会检查 mpv 是否带 H.264/HEVC/AV1/VP9/MPEG-2/VC-1 和 AAC/AC3/EAC3/DTS/TrueHD/FLAC 解码器，
   防止 mpv-lite 缺解码器。
+- 桌面版更新检查读仓库根 `latest.json` 的 `desktop_version` / `desktop` 字段；没有 `desktop_version`
+  时不会提示，避免把安卓版本号误当成桌面版。`--doctor` 和「设置 → 检查更新」可手动查。
 - `.github/workflows/desktop-smoke.yml` 会在 Windows/Linux/macOS 上跑 `test_formats.py`，
   覆盖扩展名、MIME、HTTP Range；GitHub 镜像/CI 可直接用，Gitee 仓库需要自建流水线或手动跑 `桌面端自检.bat`。
 
@@ -193,17 +212,14 @@ macOS 专用逻辑都按 `sys.platform == "darwin"` 分支，Windows 走原路�
 - 光盘：`hdiutil` 挂载测试 ISO 后能列出 `BDMV/STREAM/00001.m2ts` 并播放，关闭播放器后自动卸载。
 - Windows：`桌面端自检.bat` 依次跑环境体检、格式/Range 自检和播放冒烟；本次没有 Windows 实机，只做代码路径审查。
 
-### 已知限制
+### macOS 打包说明
 
-- `.app` 目前是 ad-hoc 签名，未公证；对外分发需要 Apple Developer 证书。
+- DMG 内已用 `desktop/bundle_libmpv.py` 带上 libmpv、mpv 及 47 个 Homebrew 依赖，
+  目标机无需安装 Homebrew/mpv；`otool -L` 里不再有 `/opt/homebrew` 引用。
 - 构建脚本只交付 `dist/磁链影院.dmg`，不把 `.app` 文件夹拷回 iCloud/Documents：文件提供器会
   重新写入 `com.apple.FinderInfo`，导致 `codesign --verify` 报错；DMG 里的 app 不受影响。
-- 首次运行时 macOS 可能弹「是否允许 python 接受传入网络连接」，允许后 BT 才能被外部 peer 连上。
+- 首次运行时 macOS 可能弹「是否允许程序接受传入网络连接」，允许后 BT 才能被外部 peer 连上。
 - 播放画面用 `QOpenGLWindow` 原生 surface 嵌入 Qt；不要改回 `QOpenGLWidget`（见上方合成 bug 说明）。
-- libmpv 未打进 `.app`，目标机器仍需 `brew install mpv`（会装 libmpv）。
-- 10bit 输出是否真正生效取决于显卡/显示器，本机 M1 Pro 请求 10bit 后驱动回退 8bit，播放不受影响。
-- 杜比视界（Dolby Vision）由 mpv/libplacebo 处理，未单独做 DV 样片验证；HDR10/HLG 已用 HDR10 样片验证。
-- Linux 的 ISO/IMG 需要手动挂载；自动挂载只有 macOS(`hdiutil`) 和 Windows(`Mount-DiskImage`)。
 
 ## 安卓版
 
@@ -366,3 +382,14 @@ sourceCode/
 ## 声明
 
 工具本身只做 BT 协议下载与本地播放，不内置任何资源索引。请只用于你有权下载、观看的内容。
+
+
+## 已知限制
+
+- Windows 仍没有预编译 exe：需要 Python + mpv，按「Windows 桌面版」两步运行；发版前请跑
+  `桌面端自检.bat`（`--doctor`、`test_formats.py`、`test_play.py`）。
+- mac DMG 是 ad-hoc 签名、未公证；对外分发需要 Apple Developer 证书，否则部分机器会被 Gatekeeper 拦截。
+- Dolby Vision、HDR10+ 动态元数据没有专门样片验证；10bit 输出在 M1 Pro 上实测回退 8bit。
+- 音频直通/独占只验证了 mpv 属性，未接 AV 功放实测。
+- Linux 的 ISO/IMG 需要手动挂载；自动挂载目前只实现 macOS/Windows。
+- PGS/VobSub 只验证了轨道识别和 mpv 选中，没有做逐像素截图比对。

@@ -217,7 +217,8 @@ class MovieLibraryDialog(QDialog):
     def refresh(self):
         snap = []
         try:
-            snap = self.engine.snapshot()
+            # 后台 _tick 已经算好快照；界面线程不要重复遍历整个种子文件列表
+            snap = self.engine.last_snapshot()
         except Exception:
             snap = []
         items = self.lib.items(snap)
@@ -239,26 +240,43 @@ class MovieLibraryDialog(QDialog):
         self._render()
 
     def _render(self):
-        while self.grid.count():
-            it = self.grid.takeAt(0)
-            w = it.widget()
-            if w is not None:
-                w.deleteLater()
-        self.cards.clear()
+        ids = [x["id"] for x in self.items_cache]
+        if ids == getattr(self, "_shown_ids", None) and self.cards:
+            for item in self.items_cache:
+                card = self.cards.get(item["id"])
+                if card is not None:
+                    card.item = item
+            return
+        self._shown_ids = ids
+        for iid, card in list(self.cards.items()):
+            if iid not in ids:
+                self.grid.removeWidget(card)
+                card.deleteLater()
+                self.cards.pop(iid, None)
         if not self.items_cache:
+            if getattr(self, "_empty_shown", False):
+                return
+            self._empty_shown = True
             lbl = QLabel("这里还没有片子。\n把磁力加进去下载完会自动出现；也可以点「＋ 添加本地影片」把手上的片子收进来。")
             lbl.setAlignment(Qt.AlignCenter)
             lbl.setStyleSheet("color:#7d8ea3;font-size:13px;")
             self.grid.addWidget(lbl, 0, 0, 1, COLS)
             return
+        self._empty_shown = False
         for i, item in enumerate(self.items_cache):
             poster = self.lib.poster_of(item["id"])
-            card = CoverCard(item, poster, self.host)
-            card.play.connect(self.play_item)
-            card.ctx.connect(self.open_menu)
+            card = self.cards.get(item["id"])
+            if card is None:
+                card = CoverCard(item, poster, self.host)
+                card.play.connect(self.play_item)
+                card.ctx.connect(self.open_menu)
+                self.cards[item["id"]] = card
+            else:
+                card.item = item
+                if poster and poster != getattr(card, "_shown", ""):
+                    card.set_poster(poster)
             self.grid.addWidget(card, i // COLS, i % COLS)
             card._shown = poster
-            self.cards[item["id"]] = card
             if not poster:
                 vp = self._video_path(item)
                 if vp:
@@ -286,6 +304,10 @@ class MovieLibraryDialog(QDialog):
             except Exception:
                 return ""
         return ""
+
+    def _wire_player(self, dlg):
+        dlg.ended.connect(dlg.close)
+        dlg.failed.connect(lambda msg: (QMessageBox.warning(self, "播放失败", msg), dlg.close()))
 
     def play_item(self, item: dict):
         from player import PlayerDialog, mpv_missing_text
@@ -328,6 +350,7 @@ class MovieLibraryDialog(QDialog):
                 pass
             dlg = PlayerDialog(self.mpv_exe, title, url, sub_candidates=subs,
                                parent=None, settings=self.engine.cfg)
+            self._wire_player(dlg)
             dlg.setAttribute(Qt.WA_DeleteOnClose, True)
             owner = self.parent()
             if owner is not None and hasattr(owner, "players"):
@@ -341,6 +364,7 @@ class MovieLibraryDialog(QDialog):
             return
         dlg = PlayerDialog(self.mpv_exe, item.get("title") or Path(path).name, path,
                            parent=None, settings=self.engine.cfg)
+        self._wire_player(dlg)
         dlg.setAttribute(Qt.WA_DeleteOnClose, True)
         owner = self.parent()
         if owner is not None and hasattr(owner, "players"):
@@ -470,6 +494,7 @@ class MovieLibraryDialog(QDialog):
         except Exception:
             img.unmount()
             raise
+        self._wire_player(dlg)
         dlg.setAttribute(Qt.WA_DeleteOnClose, True)
         dlg.show()
         dlg.raise_()
@@ -498,6 +523,9 @@ def subprocess_open_folder(path: str):
     import subprocess, sys
     f = str(Path(path))
     if sys.platform.startswith("win"):
-        subprocess.Popen(["explorer", "/select,", f], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        subprocess.Popen(["explorer", "/select,", f],
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", "-R", f])
     else:
-        os.system(f'open -R "{f}"' if sys.platform == "darwin" else f'xdg-open "{Path(f).parent}"')
+        subprocess.Popen(["xdg-open", str(Path(f).parent)])

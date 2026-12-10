@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import sys
 import threading
 import time
@@ -15,6 +16,7 @@ from pathlib import Path
 import libtorrent as lt
 
 from media_formats import DISC_EXT, SUB_EXT, VIDEO_EXT
+from storage import atomic_write_bytes, atomic_write_json, load_json_with_backup
 
 STATE_NAME = {
     0: "排队校验", 1: "校验文件", 2: "获取元数据", 3: "下载中",
@@ -42,15 +44,18 @@ class Engine:
         self.base = Path(base_dir)
         self.base.mkdir(parents=True, exist_ok=True)
         cfg = self.base / "config.json"
-        self.cfg = {}
-        if cfg.exists():
-            try:
-                self.cfg = json.loads(cfg.read_text("utf-8"))
-            except Exception:
-                self.cfg = {}
+        self.cfg_lock = threading.RLock()
+        raw, recovered = load_json_with_backup(cfg, {})
+        self.cfg = raw if isinstance(raw, dict) else {}
+        if recovered:
+            self.cfg_recovered = True
         self.dl_dir = Path(self.cfg.get("download_dir") or (self.base / "downloads"))
         self.dl_dir.mkdir(parents=True, exist_ok=True)
         self.tasks_file = self.base / "tasks.json"
+        self.torrent_dir = self.base / "torrents"
+        self.resume_dir = self.base / "resume"
+        self.torrent_dir.mkdir(exist_ok=True)
+        self.resume_dir.mkdir(exist_ok=True)
         self.lock = threading.RLock()
         self.items: dict[str, dict] = {}
         self.ses = None
@@ -60,20 +65,33 @@ class Engine:
         threading.Thread(target=self._tick, daemon=True).start()
 
     # ---------------- 会话
+    def network_mode(self) -> str:
+        mode = str(self.cfg.get("network_mode") or "public").lower()
+        return mode if mode in ("public", "local", "off") else "public"
+
     def _build(self):
+        mode = self.network_mode()
+        if mode == "off":
+            listen, dht, lsd, upnp = "127.0.0.1:0", False, False, False
+        elif mode == "local":
+            # 只接受本机/局域网友；不主动打洞、不上公网 DHT
+            listen, dht, lsd, upnp = "127.0.0.1:6881,[::1]:6881", False, True, False
+        else:
+            listen, dht, lsd, upnp = "0.0.0.0:6881,[::]:6881", True, True, True
         s = {
-            "listen_interfaces": "0.0.0.0:6881,[::]:6881",
-            "enable_dht": True,
-            "enable_lsd": True,
-            "enable_upnp": True,
-            "enable_natpmp": True,
+            "listen_interfaces": listen,
+            "enable_dht": dht,
+            "enable_lsd": lsd,
+            "enable_upnp": upnp,
+            "enable_natpmp": upnp,
             "announce_to_all_trackers": True,
             "announce_to_all_tiers": True,
             "connections_limit": 400,
-            "download_rate_limit": int(self.cfg.get("max_download_rate", 0)) * 1024,
-            "upload_rate_limit": int(self.cfg.get("max_upload_rate", 0)) * 1024,
+            "download_rate_limit": max(0, int(self.cfg.get("max_download_rate", 0))) * 1024,
+            "upload_rate_limit": max(0, int(self.cfg.get("max_upload_rate", 0))) * 1024,
             "alert_mask": (lt.alert.category_t.error_notification
-                           | lt.alert.category_t.status_notification),
+                           | lt.alert.category_t.status_notification
+                           | lt.alert.category_t.storage_notification),
         }
         self.ses = lt.session(s)
         try:
@@ -99,8 +117,9 @@ class Engine:
 
     def save_cfg(self):
         try:
-            (self.base / "config.json").write_text(
-                json.dumps(self.cfg, ensure_ascii=False, indent=2), "utf-8")
+            with self.cfg_lock:
+                snapshot = dict(self.cfg)
+                atomic_write_json(self.base / "config.json", snapshot)
         except Exception:
             pass
 
@@ -109,40 +128,191 @@ class Engine:
             data = []
             with self.lock:
                 for k, it in self.items.items():
+                    prios = []
+                    try:
+                        prios = list(it["h"].file_priorities())
+                    except Exception:
+                        pass
                     data.append({"key": k, "uri": it.get("uri", ""),
                                  "name": it.get("name", ""), "added": it.get("added", 0),
                                  "paused": it.get("paused", False),
-                                 "save_path": it.get("save_path", str(self.dl_dir))})
-            self.tasks_file.write_text(json.dumps({"items": data}, ensure_ascii=False), "utf-8")
+                                 "save_path": it.get("save_path", str(self.dl_dir)),
+                                 "torrent_path": it.get("torrent_path", ""),
+                                 "resume_path": str(self.resume_dir / f"{k}.fastresume"),
+                                 "priorities": prios})
+            atomic_write_json(self.tasks_file, {"items": data})
         except Exception:
             pass
 
-    def _load_tasks(self):
-        if not self.tasks_file.exists():
+    # ---------------- 设置即时生效
+    def set_download_dir(self, path: str) -> bool:
+        try:
+            p = Path(path).expanduser().resolve()
+            p.mkdir(parents=True, exist_ok=True)
+            if not os.access(p, os.W_OK):
+                return False
+            with self.cfg_lock:
+                self.cfg["download_dir"] = str(p)
+                self.dl_dir = p
+            self.save_cfg()
+            return True
+        except Exception:
+            return False
+
+    def set_rate_limits(self, down_kb: int, up_kb: int) -> None:
+        down_kb, up_kb = max(0, int(down_kb)), max(0, int(up_kb))
+        with self.cfg_lock:
+            self.cfg["max_download_rate"] = down_kb
+            self.cfg["max_upload_rate"] = up_kb
+        try:
+            self.ses.apply_settings({"download_rate_limit": down_kb * 1024,
+                                     "upload_rate_limit": up_kb * 1024})
+        except Exception:
+            pass
+        self.save_cfg()
+
+    def set_network_mode(self, mode: str) -> None:
+        mode = mode if mode in ("public", "local", "off") else "public"
+        with self.cfg_lock:
+            self.cfg["network_mode"] = mode
+        self.save_cfg()
+        if mode == "off":
+            listen, dht, lsd, upnp = "127.0.0.1:0", False, False, False
+        elif mode == "local":
+            listen, dht, lsd, upnp = "127.0.0.1:6881,[::1]:6881", False, True, False
+        else:
+            listen, dht, lsd, upnp = "0.0.0.0:6881,[::]:6881", True, True, True
+        try:
+            self.ses.apply_settings({"listen_interfaces": listen, "enable_dht": dht,
+                                     "enable_lsd": lsd, "enable_upnp": upnp,
+                                     "enable_natpmp": upnp})
+        except Exception:
+            pass
+
+    # ---------------- 元数据 / resume 持久化
+    def _persist_torrent(self, key: str, it: dict) -> None:
+        if not key:
+            return
+        tp = self.torrent_dir / f"{key}.torrent"
+        if tp.exists():
+            it["torrent_path"] = str(tp)
             return
         try:
-            data = json.loads(self.tasks_file.read_text("utf-8")).get("items", [])
+            ti = it["h"].torrent_file()
+            if ti is None:
+                return
+            data = lt.create_torrent(ti).generate()
+            atomic_write_bytes(tp, data)
+            it["torrent_path"] = str(tp)
         except Exception:
+            pass
+
+    def save_resume_all(self, timeout: float = 1.5) -> None:
+        """退出/暂停时尽力保存 fastresume；失败不影响正常退出。"""
+        with self.lock:
+            items = list(self.items.items())
+        if not items:
             return
+        handles = {}
+        for key, it in items:
+            try:
+                it["h"].save_resume_data()
+                handles[str(it["h"].info_hashes().v1)] = (key, it)
+            except Exception:
+                pass
+        deadline = time.time() + timeout
+        done: set[str] = set()
+        while time.time() < deadline and len(done) < len(handles):
+            try:
+                alerts = self.ses.pop_alerts()
+            except Exception:
+                break
+            for a in alerts:
+                if not isinstance(a, lt.save_resume_data_alert):
+                    continue
+                try:
+                    h = a.handle
+                    ih = str(h.info_hashes().v1)
+                    key, it = handles.get(ih, (None, None))
+                    if not key:
+                        key = self.key_of(h)
+                    data = a.resume_data
+                    if key and data:
+                        atomic_write_bytes(self.resume_dir / f"{key}.fastresume", data)
+                        done.add(ih)
+                        self._persist_torrent(key, it or {})
+                except Exception:
+                    continue
+            time.sleep(0.05)
+        for key, it in items:
+            self._persist_torrent(key, it)
+
+    def _load_tasks(self):
+        raw, _ = load_json_with_backup(self.tasks_file, {"items": []})
+        data = raw.get("items", []) if isinstance(raw, dict) else []
         for it in data:
+            if not isinstance(it, dict):
+                continue
             uri = (it.get("uri") or "").strip()
-            if not uri.lower().startswith("magnet:"):
+            key = str(it.get("key") or "")
+            save_path = it.get("save_path") or str(self.dl_dir)
+            h = None
+            p = None
+            # 1) 优先用 fastresume：保留已下载进度和文件优先级
+            rp = Path(it.get("resume_path") or (self.resume_dir / f"{key}.fastresume"))
+            if key and rp.exists():
+                try:
+                    p = lt.read_resume_data(rp.read_bytes())
+                    p.save_path = save_path
+                    p.flags |= lt.torrent_flags.sequential_download
+                    if it.get("paused"):
+                        p.flags |= lt.torrent_flags.paused
+                    h = self.ses.add_torrent(p)
+                except Exception:
+                    h = None
+            # 2) 没有 resume 就用保存的 .torrent
+            tp = Path(it.get("torrent_path") or (self.torrent_dir / f"{key}.torrent"))
+            if h is None and key and tp.exists():
+                try:
+                    p = lt.add_torrent_params()
+                    p.ti = lt.torrent_info(str(tp))
+                    p.save_path = save_path
+                    p.flags |= lt.torrent_flags.sequential_download
+                    if it.get("paused"):
+                        p.flags |= lt.torrent_flags.paused
+                    h = self.ses.add_torrent(p)
+                except Exception:
+                    h = None
+            # 3) 最后退回磁力链接
+            if h is None and uri.lower().startswith("magnet:"):
+                try:
+                    p = lt.parse_magnet_uri(uri)
+                    p.save_path = save_path
+                    p.flags |= lt.torrent_flags.sequential_download
+                    if it.get("paused"):
+                        p.flags |= lt.torrent_flags.paused
+                    h = self.ses.add_torrent(p)
+                except Exception:
+                    h = None
+            if h is None:
                 continue
             try:
-                p = lt.parse_magnet_uri(uri)
-                p.save_path = it.get("save_path") or str(self.dl_dir)
-                p.flags |= lt.torrent_flags.sequential_download
-                if it.get("paused"):
-                    p.flags |= lt.torrent_flags.paused
-                h = self.ses.add_torrent(p)
-                key = self.key_of(h)
+                k = self.key_of(h)
                 with self.lock:
-                    self.items[key] = {
-                        "h": h, "save_path": p.save_path,
+                    self.items[k] = {
+                        "h": h, "save_path": save_path,
                         "added": it.get("added") or time.time(),
-                        "uri": uri, "name": it.get("name") or "",
+                        "uri": uri or ("magnet:?xt=urn:btih:" + k),
+                        "name": it.get("name") or "",
                         "paused": bool(it.get("paused")),
+                        "torrent_path": str(tp) if tp.exists() else "",
                     }
+                prios = it.get("priorities") or []
+                if prios:
+                    try:
+                        h.prioritize_files([int(x) for x in prios])
+                    except Exception:
+                        pass
             except Exception:
                 continue
 
@@ -175,11 +345,17 @@ class Engine:
         p.flags &= ~lt.torrent_flags.paused
         h = self.ses.add_torrent(p)
         key = self.key_of(h)
+        tp = self.torrent_dir / f"{key}.torrent"
+        try:
+            shutil.copy2(path, tp)
+        except Exception:
+            tp = None
         with self.lock:
             self.items[key] = {"h": h, "save_path": str(self.dl_dir),
                                "added": time.time(),
                                "uri": "magnet:?xt=urn:btih:" + key,
-                               "name": h.status().name or "", "paused": False}
+                               "name": h.status().name or "", "paused": False,
+                               "torrent_path": str(tp) if tp else ""}
         self.save_tasks()
         return key
 
@@ -238,6 +414,8 @@ class Engine:
         name = (s.name or it.get("name") or "获取元数据中…")
         if s.name and s.name != it.get("name"):
             it["name"] = s.name
+        if s.has_metadata and not it.get("torrent_path"):
+            self._persist_torrent(key, it)
         files = []
         if ti is not None:
             fs = ti.files()
@@ -485,6 +663,7 @@ class Engine:
         return gen()
 
     def shutdown(self):
+        self.save_resume_all()
         self.save_tasks()
         try:
             self.ses.pause()

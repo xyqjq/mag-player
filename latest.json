@@ -1,5 +1,7 @@
 {
   "version": "2.5.2",
+  "desktop_version": "2.5.1",
+  "desktop": "",
   "apk": "https://gitee.com/xyqjq/mag-player/releases/download/v2.5.2/mag-player-2.5.2.apk",
   "apk_backup": "https://github.com/xyqjq/mag-player/releases/download/v2.5.2/mag-player-2.5.2.apk",
   "pc": "https://gitee.com/xyqjq/mag-player/releases/download/v2.5.2/mag-player-2.5.2-src.zip",

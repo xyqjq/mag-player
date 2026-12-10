@@ -18,6 +18,7 @@ class StreamServer:
         self.server = ThreadingHTTPServer((host, port), self._handler())
         self.server.daemon_threads = True
         self.host, self.port = self.server.server_address[0], self.server.server_address[1]
+        self.server._slots = threading.BoundedSemaphore(8)
         self.t = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.t.start()
 
@@ -87,6 +88,12 @@ class StreamServer:
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
+                if not self.server._slots.acquire(blocking=False):
+                    self.send_response(503)
+                    self.send_header("Retry-After", "2")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 length = end - start + 1
                 self.send_response(206 if partial else 200)
                 self.send_header("Content-Type", mime_for(p))
@@ -95,13 +102,22 @@ class StreamServer:
                 if partial:
                     self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
                 self.end_headers()
+                gen = None
                 try:
-                    for chunk in engine.read_stream(key, idx, start, length):
+                    gen = engine.read_stream(key, idx, start, length)
+                    for chunk in gen:
                         self.wfile.write(chunk)
                 except (BrokenPipeError, ConnectionResetError, socket.error):
                     pass
                 except Exception:
                     pass
+                finally:
+                    if gen is not None:
+                        try:
+                            gen.close()
+                        except Exception:
+                            pass
+                    self.server._slots.release()
 
         return H
 

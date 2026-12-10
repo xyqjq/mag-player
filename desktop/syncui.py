@@ -7,6 +7,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel,
                                QLineEdit, QMessageBox, QPushButton, QVBoxLayout)
 
+import secrets_store
 import sync as syncmod
 
 
@@ -82,7 +83,11 @@ class SyncDialog(QDialog):
 
         self.user = QLineEdit(cfg.get("user") or "")
         self.user.setPlaceholderText("坚果云账号（邮箱）")
-        self.pass_ = QLineEdit(cfg.get("pass") or "")
+        legacy_pass = cfg.get("pass") or ""
+        saved_pass = secrets_store.get_password(cfg.get("user") or "") or legacy_pass
+        if legacy_pass and not secrets_store.get_password(cfg.get("user") or ""):
+            secrets_store.set_password(cfg.get("user") or "", legacy_pass)
+        self.pass_ = QLineEdit(saved_pass)
         self.pass_.setEchoMode(QLineEdit.Password)
         self.pass_.setPlaceholderText("应用密码（不是登录密码）")
         row3 = QHBoxLayout()
@@ -102,7 +107,7 @@ class SyncDialog(QDialog):
         row4.addWidget(btn_pwd)
         cl.addLayout(row4)
 
-        self.enable = QCheckBox("启用 WebDAV 同步（启动和退出时自动同步一次）")
+        self.enable = QCheckBox("启用 WebDAV 同步（启动时 + 每 10 分钟后台同步）")
         self.enable.setChecked(bool(cfg.get("enabled")))
         cl.addWidget(self.enable)
         cl.addWidget(self._hint("坚果云：右上角头像 → 账户信息 → 安全选项 → 第三方应用管理 → 添加应用，"
@@ -211,7 +216,9 @@ class SyncDialog(QDialog):
         cfg["server"] = "jianguoyun" if self.server.currentIndex() == 0 else "custom"
         cfg["url"] = self.url.text().strip() or syncmod.DEFAULT_URL
         cfg["user"] = self.user.text().strip()
-        cfg["pass"] = self.pass_.text()
+        if cfg["user"]:
+            secrets_store.set_password(cfg["user"], self.pass_.text())
+        cfg.pop("pass", None)
         cfg["enabled"] = self.enable.isChecked()
         cfg["items"] = {"history": self.chk_hist.isChecked(),
                         "favorites": self.chk_fav.isChecked(),
@@ -223,6 +230,7 @@ class SyncDialog(QDialog):
         if cfg["enabled"] and not cfg["user"]:
             QMessageBox.warning(self, "还没填账号", "启用同步前要先填坚果云账号和应用密码。")
             return False
+        cfg.pop("pass", None)
         self.engine.cfg["sync"] = cfg
         try:
             self.engine.save_cfg()

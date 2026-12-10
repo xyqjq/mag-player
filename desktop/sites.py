@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
+
+from storage import atomic_write_json, load_json_with_backup
 
 DEFAULTS = {
     "movies": [
@@ -32,13 +35,12 @@ class SiteStore:
     def __init__(self, path: Path):
         self.path = Path(path)
         self.data = {"movies": [], "subs": []}
+        self.lock = threading.RLock()
         self.load()
 
     def load(self):
-        try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
-        except Exception:
-            raw = None
+        raw, recovered = load_json_with_backup(self.path, {})
+        self._recovered = recovered
         if not isinstance(raw, dict):
             raw = json.loads(json.dumps(DEFAULTS))
         for k in ("movies", "subs"):
@@ -60,9 +62,8 @@ class SiteStore:
 
     def save(self):
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.path.write_text(json.dumps(self.data, ensure_ascii=False, indent=2),
-                                 encoding="utf-8")
+            with self.lock:
+                atomic_write_json(self.path, self.data)
         except Exception:
             pass
 

@@ -8,15 +8,16 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import re
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from media_formats import VIDEO_EXT
+from storage import atomic_write_json, load_json_with_backup
 
 _JUNK = re.compile(
     r"\b(2160p|1080p|1080i|720p|576p|480p|4k|8k|uhd|bluray|blu-ray|bdrip|brrip|webrip|web-dl|webdl|"
@@ -56,29 +57,33 @@ class Library:
         self.data = {"favorites": {}, "posters": {}, "titles": {}, "hidden": [], "locals": [],
                      "fav_removed": {}}
         self._busy: set[str] = set()
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
+        self._scan_cache: list[Path] = []
+        self._scan_ts = 0.0
+        self._scan_dir = ""
+        self._cover_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="cover")
         self.load()
 
     # ---------------- 存取
     def load(self):
-        try:
-            raw = json.loads(self.file.read_text("utf-8"))
-            if isinstance(raw, dict):
-                for k in ("favorites", "posters", "titles"):
-                    if isinstance(raw.get(k), dict):
-                        self.data[k] = raw[k]
-                if isinstance(raw.get("hidden"), list):
-                    self.data["hidden"] = raw["hidden"]
-                if isinstance(raw.get("locals"), list):
-                    self.data["locals"] = raw["locals"]
-                if isinstance(raw.get("fav_removed"), dict):
-                    self.data["fav_removed"] = raw["fav_removed"]
-        except Exception:
-            pass
+        raw, recovered = load_json_with_backup(self.file, {})
+        if isinstance(raw, dict):
+            for k in ("favorites", "posters", "titles"):
+                if isinstance(raw.get(k), dict):
+                    self.data[k] = raw[k]
+            if isinstance(raw.get("hidden"), list):
+                self.data["hidden"] = raw["hidden"]
+            if isinstance(raw.get("locals"), list):
+                self.data["locals"] = raw["locals"]
+            if isinstance(raw.get("fav_removed"), dict):
+                self.data["fav_removed"] = raw["fav_removed"]
+        if recovered:
+            self._recovered = True
 
     def save(self):
         try:
-            self.file.write_text(json.dumps(self.data, ensure_ascii=False, indent=2), "utf-8")
+            with self._lock:
+                atomic_write_json(self.file, self.data)
         except Exception:
             pass
 
@@ -257,8 +262,19 @@ class Library:
                 with self._lock:
                     self._busy.discard(item_id)
 
-        threading.Thread(target=run, daemon=True).start()
+        try:
+            self._cover_pool.submit(run)
+        except RuntimeError:
+            with self._lock:
+                self._busy.discard(item_id)
+            return False
         return True
+
+    def shutdown(self):
+        try:
+            self._cover_pool.shutdown(wait=False, cancel_futures=True)
+        except Exception:
+            pass
 
     # ---------------- 汇总
     def items(self, snapshot: list[dict] | None = None) -> list[dict]:
@@ -304,10 +320,27 @@ class Library:
 
         # 本地视频（下载目录里，且不属于某个任务文件的）
         if dl_dir and dl_dir.exists():
-            for p in sorted(dl_dir.rglob("*")):
+            now = time.time()
+            scan: list[Path]
+            with self._lock:
+                if self._scan_dir == str(dl_dir) and now - self._scan_ts < 4.0:
+                    scan = list(self._scan_cache)
+                else:
+                    scan = []
+                    try:
+                        for p in dl_dir.rglob("*"):
+                            try:
+                                if p.is_file() and p.suffix.lower() in VIDEO_EXT:
+                                    scan.append(p)
+                            except OSError:
+                                continue
+                    except OSError:
+                        scan = []
+                    self._scan_cache = list(scan)
+                    self._scan_ts = now
+                    self._scan_dir = str(dl_dir)
+            for p in sorted(scan):
                 try:
-                    if not p.is_file() or p.suffix.lower() not in VIDEO_EXT:
-                        continue
                     if str(p).lower() in seen_paths:
                         continue
                     iid = f"f:{p.as_posix()}"

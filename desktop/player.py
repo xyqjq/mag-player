@@ -455,6 +455,8 @@ class PlayerDialog(QDialog):
 
     polled = Signal(float, float, object)
     translated = Signal(object, bool, str, str)
+    ended = Signal()
+    failed = Signal(str)
 
     def __init__(self, mpv_exe: str, title: str, url: str, sub_candidates=None,
                  on_report=None, parent=None, settings=None, on_closed=None):
@@ -633,6 +635,11 @@ class PlayerDialog(QDialog):
         self.url = url
         self._open_t = time.time()
         self._warned = False
+        self._last_pos = 0.0
+        self._last_dur = 0.0
+        self._seen_playback = False
+        self._terminal_sent = False
+        self._closing = False
         self._fs_active = False
         self._normal_geo = None
         self._hide_t = QTimer(self)
@@ -702,6 +709,10 @@ class PlayerDialog(QDialog):
     # ---------------- 基础控制
     def _on_fail(self, msg):
         self.lbl_tip.setText(msg)
+        if not self._terminal_sent and not self._closing:
+            self._terminal_sent = True
+            self.timer.stop()
+            self.failed.emit(msg)
 
     def toggle_pause(self):
         if not self.video_widget.alive():
@@ -1054,6 +1065,14 @@ class PlayerDialog(QDialog):
         except Exception as e:
             self.lbl_tip.setText(f"翻译模块不可用：{e}")
             return
+        if not self.settings.get("allow_online_translate"):
+            ok = QMessageBox.question(
+                self, "在线翻译会外发字幕文本",
+                "字幕翻译会把每句英文发送到 MyMemory 免费接口（第三方服务器）。\n"
+                "可以在「设置 → 播放」里永久允许。这次要发送吗？",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if ok != QMessageBox.Yes:
+                return
         out = str(Path(self.sub_path).with_suffix("")) + ".zh.srt"
         dlg = QProgressDialog("正在翻译字幕，可能需要一两分钟…", "取消", 0, 100, self)
         dlg.setWindowTitle("字幕翻译")
@@ -1083,6 +1102,18 @@ class PlayerDialog(QDialog):
         if not self.video_widget.alive():
             if not IS_WIN and self._fs_active:
                 self._leave_fullscreen()
+            if self._closing or self._terminal_sent:
+                return
+            # 播放器已退出：正常播完 → ended；中途退出 → failed
+            if (self._seen_playback and self._last_dur > 0
+                    and self._last_pos >= self._last_dur - 1.5):
+                self._terminal_sent = True
+                self.timer.stop()
+                self.ended.emit()
+            elif self._seen_playback or time.time() - self._open_t > 5:
+                self._terminal_sent = True
+                self.timer.stop()
+                self.failed.emit("播放器意外退出（文件损坏、解码失败或网络中断）")
             return
         if getattr(self, "_poll_busy", False):
             return
@@ -1103,6 +1134,14 @@ class PlayerDialog(QDialog):
 
     def _apply_poll(self, pos, dur, fs=None):
         self._poll_busy = False
+        try:
+            pos = float(pos or 0)
+            dur = float(dur or 0)
+        except (TypeError, ValueError):
+            pos, dur = 0.0, 0.0
+        self._last_pos, self._last_dur = pos, dur
+        if pos > 0.05:
+            self._seen_playback = True
         if (not IS_WIN and not getattr(self.video_widget, "embedded", False)
                 and fs is False and self._fs_active):
             # 旧双窗口模式：用户在 mpv 窗口里按 Esc/F 退出了全屏，把遥控器恢复出来
@@ -1131,13 +1170,10 @@ class PlayerDialog(QDialog):
                 pass
 
     def closeEvent(self, e):
+        self._closing = True
         try:
-            if self.on_report:
-                ipc = self.video_widget.ipc
-                pos = ipc.get("time-pos", 0) or 0
-                dur = ipc.get("duration", 0) or 0
-                if dur > 0 and pos > 3:
-                    self.on_report(pos, dur, self.sub_path)
+            if self.on_report and self._last_dur > 0 and self._last_pos > 3:
+                self.on_report(self._last_pos, self._last_dur, self.sub_path)
         except Exception:
             pass
         self.timer.stop()
