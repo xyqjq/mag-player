@@ -1,6 +1,8 @@
 """端到端播放自测：本地 HTTP(Range) 视频 -> Qt 窗口内 mpv -> IPC 字幕控制"""
 import os
 import re
+import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -14,6 +16,27 @@ sys.path.insert(0, HERE)
 
 CLIP = os.path.join(HERE, "_test_clip.mp4")
 SRT = os.path.join(HERE, "_test.srt")
+
+
+def ensure_clip():
+    """没有测试片就现生成一个，mac/Linux 不再依赖 Windows 版留下的文件"""
+    if os.path.exists(CLIP) and os.path.getsize(CLIP) > 10000:
+        return True
+    ffmpeg = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
+    if not os.path.exists(ffmpeg):
+        print("缺少 ffmpeg，无法生成测试片；请先 brew install ffmpeg", flush=True)
+        return False
+    print("生成测试片", CLIP, flush=True)
+    cmd = [ffmpeg, "-v", "error", "-y",
+           "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=25",
+           "-f", "lavfi", "-i", "sine=frequency=440",
+           "-t", "20", "-c:v", "libx264", "-preset", "ultrafast",
+           "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", CLIP]
+    return subprocess.run(cmd).returncode == 0
+
+
+if not ensure_clip():
+    sys.exit(2)
 
 
 class H(BaseHTTPRequestHandler):
@@ -66,10 +89,14 @@ with open(SRT, "w", encoding="utf-8") as f:
             "2\n00:00:04,000 --> 00:00:08,000\n第二句测试字幕\n\n")
 
 from player import PlayerDialog  # noqa: E402
+from main import find_mpv  # noqa: E402
 
 app = QApplication(sys.argv)
-mpv = os.path.join(HERE, "mpv", "mpv.exe")
-print("mpv exists", os.path.exists(mpv), flush=True)
+mpv = str(find_mpv())
+print("mpv", mpv, "exists", os.path.exists(mpv), flush=True)
+if not os.path.exists(mpv):
+    print("没有找到 mpv，先 brew install mpv", flush=True)
+    sys.exit(2)
 
 dlg = PlayerDialog(mpv, "测试播放", url)
 dlg.resize(1000, 620)

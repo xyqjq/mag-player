@@ -1,44 +1,51 @@
 # -*- mode: python ; coding: utf-8 -*-
-# PyInstaller 打包配置：在仓库根目录执行
-#   ..\.venv\Scripts\python.exe -m PyInstaller 磁链影院.spec
-# 产物：dist\磁链影院\磁链影院.exe（onedir）
-import shutil
-from pathlib import Path
 
-ROOT = Path(SPECPATH).resolve().parent
-APP_DIR = ROOT / "desktop"
-NAME = "磁链影院"
 
 a = Analysis(
-    [str(APP_DIR / "main.py")],
-    pathex=[str(APP_DIR)],
+    ['desktop/main.py'],
+    pathex=['desktop'],
     binaries=[],
-    datas=[(str(APP_DIR / "icon.ico"), ".")],
-    hiddenimports=["libtorrent"],
+    datas=[('desktop/icon.ico', '.')],
+    hiddenimports=[],
     hookspath=[],
+    hooksconfig={},
     runtime_hooks=[],
-    excludes=["tkinter", "unittest", "pydoc"],
+    excludes=[],
     noarchive=False,
+    optimize=0,
 )
 pyz = PYZ(a.pure)
+
 exe = EXE(
     pyz,
     a.scripts,
     [],
     exclude_binaries=True,
-    name=NAME,
+    name='磁链影院',
     debug=False,
+    bootloader_ignore_signals=False,
     strip=False,
-    upx=False,
+    upx=True,
     console=False,
-    icon=str(APP_DIR / "icon.ico"),
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+    icon=['desktop/icon.icns'],
 )
-coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name=NAME)
-
-# 把 mpv 一起放进产物目录（存在才复制）
-mpv_dir = APP_DIR / "mpv"
-if mpv_dir.is_dir():
-    target = Path(DISTPATH) / NAME / "mpv"
-    if target.exists():
-        shutil.rmtree(target, ignore_errors=True)
-    shutil.copytree(mpv_dir, target)
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=True,
+    upx_exclude=[],
+    name='磁链影院',
+)
+app = BUNDLE(
+    coll,
+    name='磁链影院.app',
+    icon='desktop/icon.icns',
+    bundle_identifier='com.magnet.cinema',
+)

@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import webbrowser
@@ -22,7 +24,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDial
 
 from engine import Engine, human_rate, human_size
 from history import History, sync_now
-from player import PlayerDialog
+from player import IS_WIN, MpvIPC, PlayerDialog
 from library import Library
 from movieui import MovieLibraryDialog
 from sites import SiteStore, clean_keyword, search_url
@@ -43,19 +45,44 @@ def base_dir() -> Path:
 BASE = base_dir()
 
 
+def app_data_dir() -> Path:
+    """打包后的数据目录：优先便携 data/，否则用系统用户目录。"""
+    if not getattr(sys, "frozen", False):
+        return BASE / "data"
+    portable = BASE / "data"
+    if portable.exists():
+        return portable
+    if sys.platform == "darwin":
+        d = Path.home() / "Library" / "Application Support" / APP_NAME
+    elif os.name == "nt":
+        d = Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming")) / APP_NAME
+    else:
+        d = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")) / APP_NAME
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+DATA_DIR = app_data_dir()
+
+
 def res(*parts) -> Path:
-    p = BASE.joinpath(*parts)
-    if p.exists():
-        return p
-    alt = BASE / "_internal"
-    p2 = alt.joinpath(*parts)
-    if p2.exists():
-        return p2
-    return p
+    """开发目录、PyInstaller 的 _MEIPASS、macOS .app 的 Resources 都找一遍。"""
+    roots = [BASE]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        roots.append(Path(meipass))
+    if getattr(sys, "frozen", False) and sys.platform == "darwin":
+        roots.append(BASE.parent / "Resources")
+    roots.append(BASE / "_internal")
+    for root in roots:
+        p = root.joinpath(*parts)
+        if p.exists():
+            return p
+    return roots[0].joinpath(*parts)
 
 
-def find_mpv() -> Path:
-    """找 mpv 播放内核：程序目录 mpv/ → PATH → 各平台常见安装位置。"""
+def mpv_candidates() -> list[Path]:
+    """所有会尝试的 mpv 位置，按优先级排列。"""
     cands: list[Path] = [
         res("mpv", "mpv.exe"),
         res("mpv", "mpv"),
@@ -78,6 +105,18 @@ def find_mpv() -> Path:
     else:
         for p in ("/usr/bin/mpv", "/usr/local/bin/mpv", "/snap/bin/mpv"):
             cands.append(Path(p))
+    seen: set[str] = set()
+    out: list[Path] = []
+    for p in cands:
+        k = str(p)
+        if k not in seen:
+            seen.add(k)
+            out.append(p)
+    return out
+
+
+def find_mpv() -> Path:
+    cands = mpv_candidates()
     for p in cands:
         try:
             if p.is_file():
@@ -99,8 +138,9 @@ def mpv_missing_text() -> str:
                 "或者安装 mpv 并把它加入 PATH。")
     else:
         hint = "安装 mpv（如 sudo apt install mpv），或把 mpv 放到程序目录的 mpv/ 子目录下。"
+    paths = "\n".join(f"  {p}" for p in mpv_candidates())
     return ("没找到 mpv 播放内核，播放功能不可用。\n\n"
-            f"当前查找位置：{MPV_EXE}\n\n"
+            f"查找过这些位置：\n{paths}\n\n"
             f"{hint}\n然后重启本程序。")
 
 
@@ -447,7 +487,7 @@ class ResourceDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("资源库 · 影视站 / 字幕站")
         self.resize(940, 620)
-        store = SiteStore(BASE / "data" / "sites.json")
+        store = SiteStore(DATA_DIR / "sites.json")
         self.tabs = QTabWidget()
         self.panel_movie = SitePanel(store, "movies")
         self.panel_sub = SitePanel(store, "subs")
@@ -500,8 +540,8 @@ class MainWindow(QWidget):
         self.history = history
         self.streamer = streamer
         self.players: list[PlayerDialog] = []
-        self.movie_lib = Library(BASE / "data", engine, str(MPV_EXE))
-        self.site_store = SiteStore(BASE / "data" / "sites.json")
+        self.movie_lib = Library(DATA_DIR, engine, str(MPV_EXE))
+        self.site_store = SiteStore(DATA_DIR / "sites.json")
         self.setWindowTitle(f"{APP_NAME} {VERSION}")
         self.resize(1060, 700)
         icon = res("icon.ico")
@@ -692,7 +732,7 @@ class MainWindow(QWidget):
 
     # ---------------- 教程
     def _maybe_first_run(self):
-        flag = BASE / "data" / "first_run_done"
+        flag = DATA_DIR / "first_run_done"
         if flag.exists():
             return
         try:
@@ -1470,7 +1510,121 @@ def fmt_sec(sec) -> str:
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
 
 
+def doctor() -> int:
+    """--doctor：不打开主界面，逐项检查运行环境。"""
+    print(f"{APP_NAME} {VERSION} 环境自检")
+    print("-" * 56)
+    ok = True
+
+    macver = platform.mac_ver()[0] if sys.platform == "darwin" else ""
+    print(f"系统      {platform.platform()}")
+    if macver:
+        print(f"macOS     {macver}")
+        try:
+            if int(macver.split(".")[0]) < 14:
+                print("  ! PySide6 6.12 需要 macOS 14+，旧系统请装 6.8.x")
+        except Exception:
+            pass
+    print(f"Python    {sys.version.split()[0]}  {sys.executable}")
+    if sys.version_info < (3, 10):
+        print("  x 需要 Python 3.10+")
+        ok = False
+
+    try:
+        from PySide6 import __version__ as pyside_ver
+        from PySide6.QtCore import qVersion
+        print(f"PySide6   {pyside_ver} (Qt {qVersion()})")
+    except Exception as e:
+        print(f"PySide6   加载失败: {e}")
+        ok = False
+
+    try:
+        import libtorrent as lt
+        print(f"libtorrent {getattr(lt, '__version__', '?')}")
+    except Exception as e:
+        print(f"libtorrent 加载失败: {e}")
+        ok = False
+
+    try:
+        from PySide6.QtWidgets import QApplication
+        _app = QApplication.instance() or QApplication([])
+        print(f"Qt 平台   {_app.platformName()}")
+    except Exception as e:
+        print(f"Qt 平台   启动失败: {e}")
+        ok = False
+
+    print(f"mpv 路径  {MPV_EXE}")
+    if MPV_EXE.is_file():
+        try:
+            r = subprocess.run([str(MPV_EXE), "--version"], capture_output=True,
+                               text=True, timeout=8)
+            first = (r.stdout or "").splitlines()
+            print(f"mpv 版本  {first[0] if first else '?'}")
+        except Exception as e:
+            print(f"  x mpv 无法执行: {e}")
+            ok = False
+    else:
+        print("  x 没找到 mpv，请执行 brew install mpv")
+        ok = False
+
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        probe = DATA_DIR / ".doctor_write"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+        print(f"数据目录  {DATA_DIR}（可写）")
+    except Exception as e:
+        print(f"数据目录  {DATA_DIR} 不可写: {e}")
+        ok = False
+
+    if MPV_EXE.is_file():
+        name = f"magplayer-doctor-{os.getpid()}"
+        endpoint = None
+        if IS_WIN:
+            arg = f"\\\\.\\pipe\\{name}"
+        else:
+            endpoint = str(Path(tempfile.gettempdir()) / f"{name}.sock")
+            arg = endpoint
+            try:
+                os.unlink(endpoint)
+            except OSError:
+                pass
+        proc = None
+        ipc = None
+        try:
+            proc = subprocess.Popen(
+                [str(MPV_EXE), "--no-config", "--idle=yes", "--force-window=no",
+                 f"--input-ipc-server={arg}"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            for _ in range(80):
+                if IS_WIN or (endpoint and os.path.exists(endpoint)):
+                    break
+                time.sleep(0.1)
+            ipc = MpvIPC(name) if IS_WIN else MpvIPC("", endpoint)
+            ver = ipc.get("mpv-version")
+            print(f"IPC       {'正常' if ipc.ok else '失败'}" + (f"（{ver}）" if ver else ""))
+            if not ipc.ok:
+                ok = False
+        except Exception as e:
+            print(f"IPC       异常: {e}")
+            ok = False
+        finally:
+            if ipc:
+                ipc.close()
+            if proc and proc.poll() is None:
+                proc.terminate()
+
+    if sys.platform == "darwin":
+        print("提示      首次运行若弹「允许 python 接受传入网络连接」，请点允许；"
+              "否则 BT 外部 peer 连不进来。")
+    print("-" * 56)
+    print("自检通过" if ok else "自检失败，请按上面的 x 处理")
+    return 0 if ok else 1
+
+
 def main():
+    if "--doctor" in sys.argv:
+        sys.exit(doctor())
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     try:
@@ -1478,7 +1632,7 @@ def main():
     except Exception:
         pass
     app.setStyleSheet(QSS)
-    data_dir = BASE / "data"
+    data_dir = DATA_DIR
     engine = Engine(data_dir)
     history = History(data_dir / "history.json")
     streamer = StreamServer(engine)

@@ -163,6 +163,13 @@ gradlew assembleRelease
 - **字幕编码自动认**：`.srt` 不一定是 UTF-8，GBK / GB18030 / Big5 / UTF-16（带不带 BOM 都行）都能认出来，
   不再出现「中文全是乱码」。
 
+### 分发说明（发布 Release 前看）
+
+- 包里的 FFmpeg 是 **LGPL v3** 的预编译库（见 [THIRD-PARTY.md](THIRD-PARTY.md)），发布附件时要保留该文件与 LGPL 全文，
+  并在 Release 说明里给出 FFmpeg 源码地址；我们没改 FFmpeg 源码，`.so` 是动态链接的。
+- 本工具只提供下载与播放能力，不附带、不托管任何影视内容；请只用于你有权获取的内容，遵守当地法律。
+- Gitee 对「磁力 / BT」类项目有审核风险，附件可能被下架；重要发布建议同时留一份在 GitHub Release 或自己的服务器上。
+
 ### 自更新怎么发版
 
 App 拉仓库根的 `latest.json` 比版本号，发现更高版本就下载 APK 并调起系统安装器：
