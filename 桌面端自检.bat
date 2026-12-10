@@ -7,7 +7,7 @@ if exist "venv\Scripts\python.exe" set "PY=venv\Scripts\python.exe"
 if exist ".venv\Scripts\python.exe" set "PY=.venv\Scripts\python.exe"
 
 echo ============================================================
-echo  磁链影院 桌面端自检（Windows）
+echo  MagPlayer 桌面端自检（Windows）
 echo ============================================================
 "%PY%" --version || goto :fail
 

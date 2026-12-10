@@ -48,7 +48,7 @@ def placeholder_poster(title: str, w=PW, h=PH) -> QPixmap:
     f2.setPixelSize(12)
     p.setFont(f2)
     p.setPen(QColor("#5d7794"))
-    p.drawText(QRectF(0, h * 0.30 + 70, w, 24), Qt.AlignCenter, "磁链影院")
+    p.drawText(QRectF(0, h * 0.30 + 70, w, 24), Qt.AlignCenter, "MagPlayer")
     p.end()
     return pm
 

@@ -1,4 +1,4 @@
-# 磁链影院 2.5
+# MagPlayer 2.5.3
 
 磁力链接 / 种子文件的**下载 + 边下边播 + 字幕**工具，双端独立运行，不依赖浏览器：
 
@@ -79,10 +79,10 @@ python main.py --playtest   # 用测试视频源验证 mpv 播放链路，写 da
 
 ```powershell
 cd desktop
-..\.venv\Scripts\python.exe -m PyInstaller ..\磁链影院.spec
+..\.venv\Scripts\python.exe -m PyInstaller ..\MagPlayer.spec
 ```
 
-产物在 `dist\磁链影院\`，把 `mpv\mpv.exe` 一起放进产物目录即可。
+产物在 `dist\MagPlayer\`，把 `mpv\mpv.exe` 一起放进产物目录即可。
 
 ## macOS 桌面版
 
@@ -94,7 +94,7 @@ render API**，把画面直接画进 Qt 的 `QOpenGLWindow`（用 `createWindowC
 
 ### 运行
 
-**DMG 用户**：直接打开 `dist/磁链影院.dmg`，把 app 拖进「应用程序」即可；包内已带 libmpv /
+**DMG 用户**：直接打开 `dist/MagPlayer.dmg`，把 app 拖进「应用程序」即可；包内已带 libmpv /
 FFmpeg / mpv，不要求目标机装 Homebrew（首次启动仍可能弹防火墙提示）。当前是 ad-hoc 签名，
 Gatekeeper 若拦截，右键 → 打开。
 
@@ -125,7 +125,7 @@ venv-mac/bin/python desktop/test_play.py         # 自动生成测试片并走�
 ```
 
 macOS 打包版的用户数据（播放记录、电影库、站点、封面、字幕缓存）在
-`~/Library/Application Support/磁链影院/`，升级/重装不会丢；如果 `.app` 同级存在
+`~/Library/Application Support/MagPlayer/`（首次启动会自动迁移旧 `磁链影院/` 目录，同卷直接移动），升级/重装不会丢；如果 `.app` 同级存在
 `data/` 目录，则优先用便携模式。Windows/Linux 仍保持 exe 同级 `data/`。
 
 ### 格式、字幕与 HDR
@@ -155,17 +155,17 @@ macOS 打包版的用户数据（播放记录、电影库、站点、封面、�
 ./build_mac.sh
 ```
 
-脚本用 PyInstaller 生成 `.app`，ad-hoc 签名后打成 `dist/磁链影院.dmg`；**DMG 是唯一交付产物**，需要单独 `.app` 时从 DMG 里拖出来。
+脚本用 PyInstaller 生成 `.app`，ad-hoc 签名后打成 `dist/MagPlayer.dmg`；**DMG 是唯一交付产物**，需要单独 `.app` 时从 DMG 里拖出来。
 构建在 `$TMPDIR` 下完成：仓库放在 iCloud/Documents 时，fileprovider 会给 `.app` 和
 Qt framework 反复写 `com.apple.FinderInfo`，导致 `codesign --verify` 报
 `resource fork, Finder information, or similar detritus not allowed`；在 `/tmp` 构建并签名、
 再 `ditto --noextattr` 把 DMG 拷回可避开；如果把 `.app` 文件夹直接放进 iCloud 目录，fileprovider 会重新加 xattr，所以不复制 `.app`。验证方式：
 
 ```bash
-hdiutil attach -nobrowse -readonly dist/磁链影院.dmg
-codesign --verify --deep --strict "/Volumes/磁链影院/磁链影院.app"
-"/Volumes/磁链影院/磁链影院.app/Contents/MacOS/磁链影院" --doctor
-hdiutil detach "/Volumes/磁链影院"
+hdiutil attach -nobrowse -readonly dist/MagPlayer.dmg
+codesign --verify --deep --strict "/Volumes/MagPlayer/MagPlayer.app"
+"/Volumes/MagPlayer/MagPlayer.app/Contents/MacOS/MagPlayer" --doctor
+hdiutil detach "/Volumes/MagPlayer"
 ```
 
 ad-hoc 签名只保证本机运行；对外分发仍需 Apple Developer ID 证书 + 公证（notarization），
@@ -190,7 +190,7 @@ macOS 专用逻辑都按 `sys.platform == "darwin"` 分支，Windows 走原路�
 - mpv 仍是 `--wid` 嵌入 + Windows 命名管道；IPC 的串行读写逻辑未改。
 - HTTP 播放缓存仍是原来的 `cache-secs=40`；macOS 才用 6 秒小缓存。
 - 分片优先级/流式等待只在 macOS 改过；Windows 仍用原来的 `prioritize_files([...7])`。
-- `磁链影院.spec` 已还原为 Windows 原版；macOS 打包用独立的 `build_mac.sh`。
+- `MagPlayer.spec` 已还原为 Windows 原版；macOS 打包用独立的 `build_mac.sh`。
 
 新增的 `--doctor` 是可选入口，不影响正常启动；`test_play.py`/`test_mpv.py` 只是测试脚本跨平台化。
 
@@ -216,7 +216,7 @@ macOS 专用逻辑都按 `sys.platform == "darwin"` 分支，Windows 走原路�
 
 - DMG 内已用 `desktop/bundle_libmpv.py` 带上 libmpv、mpv 及 47 个 Homebrew 依赖，
   目标机无需安装 Homebrew/mpv；`otool -L` 里不再有 `/opt/homebrew` 引用。
-- 构建脚本只交付 `dist/磁链影院.dmg`，不把 `.app` 文件夹拷回 iCloud/Documents：文件提供器会
+- 构建脚本只交付 `dist/MagPlayer.dmg`，不把 `.app` 文件夹拷回 iCloud/Documents：文件提供器会
   重新写入 `com.apple.FinderInfo`，导致 `codesign --verify` 报错；DMG 里的 app 不受影响。
 - 首次运行时 macOS 可能弹「是否允许程序接受传入网络连接」，允许后 BT 才能被外部 peer 连上。
 - 播放画面用 `QOpenGLWindow` 原生 surface 嵌入 Qt；不要改回 `QOpenGLWidget`（见上方合成 bug 说明）。
@@ -329,7 +329,7 @@ App 的运行逻辑（`Updater.java`）：
 
 说明：
 
-- 云端文件放在坚果云 `我的文件/磁链影院/` 目录下（`history.json` / `favorites.json` / `sites.json`），目录不存在会自动创建。
+- 云端文件沿用旧目录 `我的文件/磁链影院/`（改名后仍兼容，避免多端同步断开；`history.json` / `favorites.json` / `sites.json`，目录不存在会自动创建）。
 - 合并规则：同一条记录按 `updated`（更新时间）取新的那条；收藏和站点按条目合并。
 - 密码只保存在本机配置里，不会上传到除你自己的网盘以外的任何地方。
 
@@ -383,7 +383,7 @@ sourceCode/
 ├─ dist/                  构建产物（不入库）
 ├─ requirements.txt       桌面版依赖
 ├─ 启动.bat               一键启动桌面版
-└─ 磁链影院.spec          PyInstaller 打包配置
+└─ MagPlayer.spec          PyInstaller 打包配置
 ```
 
 ## 常见问题

@@ -1,4 +1,4 @@
-磁链影院 2.4 · 源码说明
+MagPlayer 2.4 · 源码说明
 ========================================
 
 这是一个双端（Windows PC + 安卓）的磁力下载 / 边下边播 / 字幕 / 海报墙程序。
@@ -6,7 +6,7 @@
 
 目录结构
 ----------------------------------------
-磁链影院-2.4-源码/
+MagPlayer-2.4-源码/
 ├─ desktop/                     PC 端（Python + PySide6 + libtorrent + mpv 内核）
 │   ├─ main.py                  程序入口、主窗口、任务表、磁力添加、版本号（VERSION = "2.4"）
 │   ├─ engine.py                libtorrent 引擎封装：添加任务、进度、文件列表、缓存状态、peer 数
@@ -68,12 +68,12 @@ PC 端怎么跑起来
 PC 端怎么打成 exe
 ----------------------------------------
 cd desktop
-python -m PyInstaller --noconfirm --windowed --name "磁链影院" --icon "icon.ico" ^
+python -m PyInstaller --noconfirm --windowed --name "MagPlayer" --icon "icon.ico" ^
   --add-data "mpv;mpv" --add-data "icon.ico;." ^
   --exclude-module PySide6.QtQml --exclude-module PySide6.QtQuick --exclude-module PySide6.Qt3DCore ^
   --exclude-module PySide6.QtMultimedia --exclude-module PySide6.QtWebEngineCore ^
   --exclude-module tkinter --exclude-module pytest main.py
-产物在 desktop/dist/磁链影院/（onedir 模式，必须带 mpv 文件夹）。
+产物在 desktop/dist/MagPlayer/（onedir 模式，必须带 mpv 文件夹）。
 
 安卓端怎么编译
 ----------------------------------------
@@ -100,9 +100,9 @@ PC：设置 →「多设备同步…」。
 勾上「启用」并保存即可。PC 在启动和退出时各自动同步一次，安卓在打开 App 时自动同步一次；
 也可以随时点「立即同步」/「立即同步观看记录」。
 同步内容（可分别开关）：
-  - 观看记录：云端 磁链影院/history.json，按 id（任务key:文件序号）取 updated 较新的一条合并。
-  - 收藏：云端 磁链影院/favorites.json，按 magnet 取新者；本机取消收藏会记墓碑，不会被其它设备同步回来。
-  - 站点：云端 磁链影院/sites.json，按 url 去重取并集。
+  - 观看记录：云端 磁链影院/history.json（旧目录名，保持兼容），按 id（任务key:文件序号）取 updated 较新的一条合并。
+  - 收藏：云端 磁链影院/favorites.json（旧目录名，保持兼容），按 magnet 取新者；本机取消收藏会记墓碑，不会被其它设备同步回来。
+  - 站点：云端 磁链影院/sites.json（旧目录名，保持兼容），按 url 去重取并集。
 时间戳 PC 端是秒、安卓端是毫秒，合并时自动换算。应用密码只保存在本机配置里，不会进代码仓库。
 
 改版本号

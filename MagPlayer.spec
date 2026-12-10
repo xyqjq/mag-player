@@ -1,13 +1,13 @@
 # -*- mode: python ; coding: utf-8 -*-
 # PyInstaller 打包配置：在仓库根目录执行
-#   ..\.venv\Scripts\python.exe -m PyInstaller 磁链影院.spec
-# 产物：dist\磁链影院\磁链影院.exe（onedir）
+#   ..\.venv\Scripts\python.exe -m PyInstaller MagPlayer.spec
+# 产物：dist\MagPlayer\MagPlayer.exe（onedir）
 import shutil
 from pathlib import Path
 
 ROOT = Path(SPECPATH).resolve().parent
 APP_DIR = ROOT / "desktop"
-NAME = "磁链影院"
+NAME = "MagPlayer"
 
 a = Analysis(
     [str(APP_DIR / "main.py")],

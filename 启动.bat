@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-title 磁链影院
+title MagPlayer
 cd /d "%~dp0"
 
 rem 首次运行：建虚拟环境并安装依赖

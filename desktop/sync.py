@@ -1,6 +1,7 @@
 """多设备同步：坚果云 / Nextcloud / 自建 WebDAV。
 
-云端布局（目录默认 https://dav.jianguoyun.com/dav/磁链影院/）：
+云端布局（目录默认 https://dav.jianguoyun.com/dav/磁链影院/；
+沿用旧目录名是为了不打断已有多端同步）：
     history.json    播放记录 {"items":[...]}
     favorites.json  收藏     {"updated": ts, "items": {key: {...}}}
     sites.json      站点收藏 {"movies":[...], "subs":[...]}
@@ -22,7 +23,7 @@ import urllib.request
 import secrets_store
 
 DEFAULT_URL = "https://dav.jianguoyun.com/dav/"
-DEFAULT_FOLDER = "磁链影院"
+DEFAULT_FOLDER = "磁链影院"  # 兼容旧目录，不要改
 UA = "MagnetCinema-Desktop/2.4"
 
 PRESETS = [

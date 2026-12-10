@@ -1,5 +1,5 @@
 #!/bin/bash
-# 磁链影院 macOS 一键安装：mpv + Python 依赖
+# MagPlayer macOS 一键安装：mpv + Python 依赖
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -16,7 +16,7 @@ fail() {
   exit 1
 }
 
-echo "== 磁链影院 macOS 安装 =="
+echo "== MagPlayer macOS 安装 =="
 [ "$(uname -s)" = "Darwin" ] || fail "这个脚本只适用于 macOS"
 
 MACVER="$(sw_vers -productVersion)"

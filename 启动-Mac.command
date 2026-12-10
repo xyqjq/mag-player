@@ -1,5 +1,5 @@
 #!/bin/bash
-# 磁链影院 macOS 启动器
+# MagPlayer macOS 启动器
 cd "$(dirname "$0")"
 
 if [ ! -x venv-mac/bin/python ]; then

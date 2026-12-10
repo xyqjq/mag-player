@@ -342,7 +342,7 @@ class MpvWidget(QWidget):
             args += [
                 "--osc=yes",              # 独立窗口时给用户 mpv 自带的控制条
                 "--osd-level=1",
-                "--title=" + (self.title or "磁链影院"),
+                "--title=" + (self.title or "MagPlayer"),
                 "--autofit=1100x620",
                 "--geometry=+80+60",
             ]

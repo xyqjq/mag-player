@@ -23,7 +23,7 @@ rm -rf "$BUILD_ROOT"
 mkdir -p "$BUILD_ROOT"
 
 "$PY" -m PyInstaller --noconfirm --clean --windowed \
-  --name "磁链影院" \
+  --name "MagPlayer" \
   --icon "$ROOT/desktop/icon.icns" \
   --osx-bundle-identifier com.magnet.cinema \
   --add-data "$ROOT/desktop/icon.ico:." \
@@ -35,7 +35,7 @@ mkdir -p "$BUILD_ROOT"
   --distpath "$BUILD_ROOT/dist" \
   "$ROOT/desktop/main.py"
 
-APP="$BUILD_ROOT/dist/磁链影院.app"
+APP="$BUILD_ROOT/dist/MagPlayer.app"
 # libmpv 是 ctypes 动态加载的，PyInstaller 看不到；把 Homebrew 的
 # libmpv + ffmpeg/libass/libplacebo 等依赖一起收进 Frameworks。
 "$PY" "$ROOT/desktop/bundle_libmpv.py" "$APP/Contents/Frameworks"
@@ -47,15 +47,15 @@ xattr -c "$APP"
 codesign --force --deep -s - "$APP"
 codesign --verify --deep --strict "$APP"
 
-hdiutil create -volname "磁链影院" -srcfolder "$APP" \
-  -ov -format UDZO "$BUILD_ROOT/磁链影院.dmg" >/dev/null
+hdiutil create -volname "MagPlayer" -srcfolder "$APP" \
+  -ov -format UDZO "$BUILD_ROOT/MagPlayer.dmg" >/dev/null
 
 mkdir -p "$ROOT/dist"
-rm -rf "$ROOT/dist/磁链影院.app" "$ROOT/dist/磁链影院.dmg"
+rm -rf "$ROOT/dist/MagPlayer.app" "$ROOT/dist/MagPlayer.dmg"
 # 只交付 DMG：仓库在 iCloud/Documents 下时，fileprovider 会在拷贝后立刻
 # 给 .app 目录重新写 FinderInfo，dist 里的 .app 无法通过 codesign --verify。
-ditto --norsrc --noextattr "$BUILD_ROOT/磁链影院.dmg" "$ROOT/dist/磁链影院.dmg"
+ditto --norsrc --noextattr "$BUILD_ROOT/MagPlayer.dmg" "$ROOT/dist/MagPlayer.dmg"
 
 echo
 echo "完成："
-echo "  dist/磁链影院.dmg（内含已签名的 磁链影院.app，已自带 libmpv/FFmpeg）"
+echo "  dist/MagPlayer.dmg（内含已签名的 MagPlayer.app，已自带 libmpv/FFmpeg）"

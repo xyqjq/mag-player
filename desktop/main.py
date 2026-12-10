@@ -1,4 +1,4 @@
-"""磁链影院 桌面独立版 —— 原生窗口，内置 BT 下载内核与 mpv 播放器，不依赖浏览器。"""
+"""MagPlayer 桌面独立版 —— 原生窗口，内置 BT 下载内核与 mpv 播放器，不依赖浏览器。"""
 from __future__ import annotations
 
 import json
@@ -34,7 +34,7 @@ from stream import StreamServer
 import sync as syncmod
 from syncui import SyncDialog
 
-APP_NAME = "磁链影院"
+APP_NAME = "MagPlayer"
 VERSION = "2.5.3"
 
 
@@ -60,7 +60,29 @@ def app_data_dir() -> Path:
     if sys.platform != "darwin":
         return portable
     d = Path.home() / "Library" / "Application Support" / APP_NAME
+    # 品牌改名前的目录是 ~/Library/Application Support/磁链影院。
+    # 同一卷优先 rename（下载目录可能很大，不能复制一份）；跨卷才退回复制。
+    old = d.parent / "磁链影院"
+    if old.is_dir() and not d.exists():
+        try:
+            old.rename(d)
+            return d
+        except OSError:
+            pass
     d.mkdir(parents=True, exist_ok=True)
+    if old.is_dir() and not any(d.iterdir()):
+        try:
+            for child in old.iterdir():
+                target = d / child.name
+                if child.is_dir():
+                    shutil.copytree(child, target, dirs_exist_ok=True)
+                else:
+                    shutil.copy2(child, target)
+        except Exception:
+            # 迁移失败就让用户继续用旧目录，不能因为改名打不开
+            if not any(d.iterdir()):
+                shutil.rmtree(d, ignore_errors=True)
+                return old
     return d
 
 
