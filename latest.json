@@ -1,13 +1,13 @@
 {
-  "version": "2.5.3",
+  "version": "2.5.4",
   "desktop_version": "2.5.1",
   "desktop": "",
-  "apk": "https://gitee.com/xyqjq/mag-player/releases/download/v2.5.3/mag-player-2.5.3.apk",
-  "apk_backup": "https://github.com/xyqjq/mag-player/releases/download/v2.5.3/mag-player-2.5.3.apk",
+  "apk": "https://gitee.com/xyqjq/mag-player/releases/download/v2.5.4/mag-player-2.5.4.apk",
+  "apk_backup": "https://github.com/xyqjq/mag-player/releases/download/v2.5.4/mag-player-2.5.4.apk",
   "pc": "https://gitee.com/xyqjq/mag-player/releases/download/v2.5.3/mag-player-2.5.3-src.zip",
   "pc_backup": "https://github.com/xyqjq/mag-player/releases/download/v2.5.3/mag-player-2.5.3-src.zip",
-  "notes": "2.5.3：名字统一为 MagPlayer；数据原子写+自动备份恢复；BT 默认收敛（关公网做种、并发 3）并可在设置里调模式与限速；同步密码改系统加密存储；播放页双击快进退、长按 2 倍速、锁定；播放结束自动下一集；更新下载校验 sha256；崩溃日志可查。",
-  "apk_sha256": "c187e159b25df84b219f43a6777420977c02ffe929e15aa6b610900375a31d59",
+  "notes": "2.5.4：修复「一直卡在获取元数据」——常规模式重新打开 DHT（此前默认关闭导致磁力找不到节点），磁力自动补 6 个公共 tracker，任务卡片显示已连节点数；另含 2.5.3 的全部加固（原子写、BT 收敛、密码加密、播放手势、自动下一集、sha256 校验等）。",
+  "apk_sha256": "45c753dab94d6a9b9b0842cc56990e319468ae55569ed1260f600f566842c952",
   "mac": "https://gitee.com/xyqjq/mag-player/releases/download/v2.5.3/MagPlayer-2.5.3.dmg",
   "mac_backup": "https://github.com/xyqjq/mag-player/releases/download/v2.5.3/MagPlayer-2.5.3.dmg"
 }
