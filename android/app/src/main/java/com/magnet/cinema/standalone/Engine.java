@@ -233,18 +233,21 @@ public final class Engine {
     }
 
     /** 网络模式、限速、并发数；默认「只走 tracker」，不主动开 DHT 做公网节点 */
-    private void applyNetworkSettings(SessionManager s) {
+    private void applyNetworkSettings(SessionManager s, com.frostwire.jlibtorrent.SettingsPack pack) {
         try {
             android.content.SharedPreferences sp = Sync.prefs(app);
             String mode = sp.getString("bt_net", "lan");
             int maxActive = Math.max(1, sp.getInt("bt_max_active", 3));
             int dlKb = Math.max(0, sp.getInt("bt_dl_limit", 0));
             int ulKb = Math.max(0, sp.getInt("bt_ul_limit", 0));
-            com.frostwire.jlibtorrent.SettingsPack pack = s.settings();
             // 公开：公网监听 + DHT；常规：只回环监听（不让别人连进来做种），但保留 DHT 用来找元数据；
             // 被动：不回环以外监听、也不开 DHT，只靠磁力里自带的 tracker
-            pack.listenInterfaces("public".equals(mode) ? "0.0.0.0:6881" : "127.0.0.1:6881");
-            pack.enableDht(!"passive".equals(mode));
+            // 2.x 只认 "地址:端口" 显式格式，之前 127.0.0.1:6881 会被解析成 0.0.0.0:0
+            // 走 SessionManager 的 listenInterfaces，settings_pack 的同名设置在这里不生效
+            // libtorrent 2.x 默认开启 DHT，不再有 enableDht；被动模式改由 listenInterfaces 收敛
+            pack.setDhtBootstrapNodes("public".equals(mode) || "lan".equals(mode)
+                    ? "router.bittorrent.com:6881,router.utorrent.com:6881,dht.transmissionbt.com:6881"
+                    : "");
             pack.activeLimit(maxActive);
             pack.activeDownloads(maxActive);
             pack.activeSeeds(maxActive);
@@ -266,8 +269,16 @@ public final class Engine {
         if (sm != null) return;
         try {
             SessionManager s = new SessionManager();
-            s.start();
-            applyNetworkSettings(s);
+            // 先把配置塞进 SessionParams 再启动，避免默认设置先 listen 一次（0.0.0.0:0 的报错噪声）
+            com.frostwire.jlibtorrent.SettingsPack pack = new com.frostwire.jlibtorrent.SettingsPack();
+            applyNetworkSettings(s, pack);
+            s.start(new com.frostwire.jlibtorrent.SessionParams(pack));
+            try {
+                s.listenInterfaces("0.0.0.0:6881");
+                Log.i("Engine", "监听端口=" + s.listenPort() + " 接口=" + s.listenInterfaces());
+            } catch (Throwable e) {
+                Log.w("Engine", "设置监听接口失败", e);
+            }
             sm = s;
             synchronized (tasks) {
                 for (Task t : tasks) attach(t);
@@ -288,12 +299,12 @@ public final class Engine {
                     ? sm.find(new Sha1Hash(t.hash)) : null;
             if (th != null && th.isValid()) return;
             if (!TextUtils.isEmpty(t.magnet)) {
-                sm.download(withTrackers(magnetWithCustom(t.magnet)), root);
+                sm.download(withTrackers(magnetWithCustom(t.magnet)), root, com.frostwire.jlibtorrent.TorrentFlags.AUTO_MANAGED);
             } else if (!TextUtils.isEmpty(t.torrent)) {
                 File tf = new File(t.torrent);
                 if (!tf.exists()) return;
                 TorrentInfo ti = new TorrentInfo(tf);
-                if (TextUtils.isEmpty(t.hash)) t.hash = ti.infoHash().toHex();
+                if (TextUtils.isEmpty(t.hash)) t.hash = ti.infoHashV1().toHex();
                 sm.download(ti, root);
             } else {
                 return;
@@ -314,7 +325,7 @@ public final class Engine {
     public void addTorrent(byte[] data, Cb<String> cb) {
         try {
             TorrentInfo ti = new TorrentInfo(data);
-            String hash = ti.infoHash().toHex();
+            String hash = ti.infoHashV1().toHex();
             if (find(hash) != null) {
                 cb.run("这个种子已经在下载列表里了");
                 return;
@@ -407,8 +418,6 @@ public final class Engine {
                 return "已完成";
             case SEEDING:
                 return "做种中";
-            case ALLOCATING:
-                return "分配空间";
             case CHECKING_RESUME_DATA:
                 return "校验数据";
             case CHECKING_FILES:
@@ -581,7 +590,10 @@ public final class Engine {
     public void reloadNetwork() {
         jobs.offer(() -> {
             try {
-                if (sm != null) applyNetworkSettings(sm);
+                if (sm != null) {
+                    com.frostwire.jlibtorrent.SettingsPack p2 = sm.settings();
+                    applyNetworkSettings(sm, p2 == null ? new com.frostwire.jlibtorrent.SettingsPack() : p2);
+                }
             } catch (Throwable e) {
                 Log.w(TAG, "网络设置重载失败 " + e);
             }

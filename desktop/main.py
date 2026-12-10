@@ -36,7 +36,7 @@ from syncui import SyncDialog
 
 APP_NAME = "MagPlayer"          # 目录/包名用，保持稳定，别改
 APP_TITLE = "MagPlayer"          # 界面上显示的名字
-VERSION = "2.5.3"
+VERSION = "2.6.0"
 
 
 def base_dir() -> Path:

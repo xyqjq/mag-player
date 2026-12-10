@@ -11,8 +11,8 @@ android {
         applicationId "com.magnet.cinema.standalone"
         minSdk 24
         targetSdk 33
-        versionCode 29
-        versionName "2.5.5"
+        versionCode 30
+        versionName "2.6.0"
         ndk {
             abiFilters 'arm64-v8a', 'armeabi-v7a'
         }
@@ -71,7 +71,10 @@ dependencies {
     implementation 'androidx.recyclerview:recyclerview:1.3.2'
     implementation 'androidx.media3:media3-exoplayer:1.1.1'
     implementation 'androidx.media3:media3-ui:1.1.1'
-    implementation 'com.frostwire:jlibtorrent:1.2.0.18'
+    // libtorrent 2.1.x：官方 Maven 仓库已失效，jar 直接放 libs/（主 jar + arm64/v7a 原生库）
+    implementation files('libs/jlibtorrent-2.1.3.3.jar')
+    implementation files('libs/jlibtorrent-android-arm64-2.1.3.3.jar')
+    implementation files('libs/jlibtorrent-android-arm-2.1.3.3.jar')
     // 档 2：FFmpeg 软解音频（AC3/EAC3/DTS/TrueHD）。0.5.0 对应 media3 1.1.1，
     // AAR 直接放在 libs/ 里（jitpack 拉下来不稳定），里面带 4 个 ABI 的 libavcodec
     implementation files('libs/nextlib-media3ext-0.5.0.aar')
