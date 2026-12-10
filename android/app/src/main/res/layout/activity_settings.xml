@@ -373,6 +373,54 @@
         </LinearLayout>
 
         <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:text="自定义 tracker（每行一个，新任务生效；保存后也会补到已有任务）"
+            android:textColor="@color/text"
+            android:textSize="13sp" />
+
+        <EditText
+            android:id="@+id/inTrackers"
+            android:layout_width="match_parent"
+            android:layout_height="110dp"
+            android:layout_marginTop="4dp"
+            android:gravity="top|start"
+            android:inputType="textMultiLine"
+            android:background="@drawable/bg_input"
+            android:padding="10dp"
+            android:textColor="@color/text"
+            android:textColorHint="@color/dim"
+            android:textSize="12sp"
+            android:hint="udp://tracker.example.com:1337/announce" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/btnTrackerFill"
+                style="@style/Btn"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:gravity="center"
+                android:text="填入推荐" />
+
+            <TextView
+                android:id="@+id/btnTrackerPaste"
+                style="@style/Btn"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginLeft="8dp"
+                android:layout_weight="1"
+                android:gravity="center"
+                android:text="从剪贴板粘贴" />
+        </LinearLayout>
+
+        <TextView
             android:id="@+id/btnCheckUpdate"
             style="@style/Btn"
             android:layout_width="match_parent"

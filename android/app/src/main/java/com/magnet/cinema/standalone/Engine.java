@@ -165,6 +165,32 @@ public final class Engine {
             "udp://tracker.torrent.eu.org:451/announce",
     };
 
+    /** 用户自己填的 tracker（设置里每行一个），和内置的合在一起用 */
+    public static java.util.List<String> customTrackers(Context c) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        try {
+            String raw = Sync.prefs(c).getString("bt_trackers", "");
+            for (String line : raw.split("[\\n,，\\s]+")) {
+                String u = line.trim();
+                if (u.isEmpty()) continue;
+                if (!(u.startsWith("udp://") || u.startsWith("http://")
+                        || u.startsWith("https://") || u.startsWith("wss://"))) continue;
+                if (u.indexOf('/', u.indexOf("://") + 3) < 0) u = u + "/announce";
+                if (!out.contains(u)) out.add(u);
+            }
+        } catch (Throwable ignored) {
+        }
+        return out;
+    }
+
+    /** 内置 tracker + 用户自定义，用于展示“推荐列表” */
+    public static java.util.List<String> allTrackers(Context c) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        for (String t : TRACKERS) out.add(t);
+        for (String t : customTrackers(c)) if (!out.contains(t)) out.add(t);
+        return out;
+    }
+
     /** 把公共 tracker 补进磁力链接（已有的不重复加） */
     static String withTrackers(String magnet) {
         if (TextUtils.isEmpty(magnet)) return magnet;
@@ -175,6 +201,35 @@ public final class Engine {
             sb.append(sb.indexOf("?") >= 0 ? "&" : "?").append("tr=").append(enc);
         }
         return sb.toString();
+    }
+
+    /** 把用户自定义 tracker 拼到磁力里（内置的在 withTrackers 里加） */
+    String magnetWithCustom(String magnet) {
+        if (TextUtils.isEmpty(magnet)) return magnet;
+        StringBuilder sb = new StringBuilder(magnet);
+        for (String tr : customTrackers(app)) {
+            String enc = java.net.URLEncoder.encode(tr);
+            if (magnet.contains(enc) || magnet.contains(tr)) continue;
+            sb.append(sb.indexOf("?") >= 0 ? "&" : "?").append("tr=").append(enc);
+        }
+        return sb.toString();
+    }
+
+    /** 把自定义 tracker 加进所有已有任务（设置页保存后调用） */
+    public void applyCustomTrackersToAll() {
+        jobs.offer(() -> {
+            int n = 0;
+            for (Task t : tasks) {
+                try {
+                    com.frostwire.jlibtorrent.TorrentHandle th = sm == null || TextUtils.isEmpty(t.hash) ? null : sm.find(new Sha1Hash(t.hash));
+                    if (th == null) continue;
+                    for (String tr : customTrackers(app)) { th.addTracker(new com.frostwire.jlibtorrent.AnnounceEntry(tr)); n++; }
+                } catch (Throwable ignored) {
+                }
+            }
+            final int cnt = n;
+            ui.post(() -> Log.i("Engine", "已给现有任务补 " + cnt + " 个自定义 tracker"));
+        });
     }
 
     /** 网络模式、限速、并发数；默认「只走 tracker」，不主动开 DHT 做公网节点 */
@@ -233,7 +288,7 @@ public final class Engine {
                     ? sm.find(new Sha1Hash(t.hash)) : null;
             if (th != null && th.isValid()) return;
             if (!TextUtils.isEmpty(t.magnet)) {
-                sm.download(withTrackers(t.magnet), root);
+                sm.download(withTrackers(magnetWithCustom(t.magnet)), root);
             } else if (!TextUtils.isEmpty(t.torrent)) {
                 File tf = new File(t.torrent);
                 if (!tf.exists()) return;

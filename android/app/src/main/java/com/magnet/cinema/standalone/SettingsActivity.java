@@ -28,7 +28,7 @@ public class SettingsActivity extends AppCompatActivity {
     private Switch swEnable;
     private Switch swSoftVideo;
     private Spinner spBtNet;
-    private EditText inMaxActive, inDownLimit, inUpLimit;
+    private EditText inMaxActive, inDownLimit, inUpLimit, inTrackers;
     /** 与 Engine 里 bt_net 取值一一对应 */
     private static final String[] NET_MODES = {"public", "lan", "passive"};
     private CheckBox cbHistory, cbFavorites, cbSites;
@@ -45,6 +45,28 @@ public class SettingsActivity extends AppCompatActivity {
         swSoftVideo = findViewById(R.id.swSoftVideo);
         swSoftVideo.setChecked(Sync.prefs(this).getBoolean("soft_video", true));
         inMaxActive = findViewById(R.id.inMaxActive);
+        inTrackers = findViewById(R.id.inTrackers);
+        inTrackers.setText(Sync.prefs(this).getString("bt_trackers", ""));
+        findViewById(R.id.btnTrackerFill).setOnClickListener(v -> {
+            StringBuilder sb = new StringBuilder();
+            for (String tr : Engine.allTrackers(this)) sb.append(tr).append('\n');
+            inTrackers.setText(sb.toString().trim());
+        });
+        findViewById(R.id.btnTrackerPaste).setOnClickListener(v -> {
+            android.content.ClipboardManager cm = (android.content.ClipboardManager)
+                    getSystemService(android.content.Context.CLIPBOARD_SERVICE);
+            if (cm == null || !cm.hasPrimaryClip() || cm.getPrimaryClip() == null
+                    || cm.getPrimaryClip().getItemCount() == 0) {
+                Toast.makeText(this, "剪贴板是空的", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            String txt = String.valueOf(cm.getPrimaryClip().getItemAt(0).coerceToText(this)).trim();
+            if (txt.isEmpty()) {
+                Toast.makeText(this, "剪贴板里没有文字", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            inTrackers.setText(txt);
+        });
         inDownLimit = findViewById(R.id.inDownLimit);
         inUpLimit = findViewById(R.id.inUpLimit);
         spBtNet = findViewById(R.id.spBtNet);
@@ -161,11 +183,13 @@ public class SettingsActivity extends AppCompatActivity {
                 .putInt("bt_max_active", clamp(num(inMaxActive, 3), 1, 10))
                 .putInt("bt_dl_limit", clamp(num(inDownLimit, 0), 0, 200000))
                 .putInt("bt_ul_limit", clamp(num(inUpLimit, 0), 0, 200000))
+                .putString("bt_trackers", inTrackers.getText().toString().trim())
                 .putString(Sync.K_ITEMS, items.toString())
                 .apply();
         // 密码单独走加密存储，不再明文写进偏好文件
         Sync.setPassword(this, inPass.getText().toString());
         Engine.get(this).reloadNetwork();
+        Engine.get(this).applyCustomTrackersToAll();
         Toast.makeText(this, "已保存", Toast.LENGTH_SHORT).show();
     }
 

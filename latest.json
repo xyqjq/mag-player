@@ -1,13 +1,13 @@
 {
-  "version": "2.5.4",
+  "version": "2.5.5",
   "desktop_version": "2.5.1",
   "desktop": "",
-  "apk": "https://gitee.com/xyqjq/mag-player/releases/download/v2.5.4/mag-player-2.5.4.apk",
-  "apk_backup": "https://github.com/xyqjq/mag-player/releases/download/v2.5.4/mag-player-2.5.4.apk",
+  "apk": "https://gitee.com/xyqjq/mag-player/releases/download/v2.5.5/mag-player-2.5.5.apk",
+  "apk_backup": "https://github.com/xyqjq/mag-player/releases/download/v2.5.5/mag-player-2.5.5.apk",
   "pc": "https://gitee.com/xyqjq/mag-player/releases/download/v2.5.3/mag-player-2.5.3-src.zip",
   "pc_backup": "https://github.com/xyqjq/mag-player/releases/download/v2.5.3/mag-player-2.5.3-src.zip",
-  "notes": "2.5.4：修复「一直卡在获取元数据」——常规模式重新打开 DHT（此前默认关闭导致磁力找不到节点），磁力自动补 6 个公共 tracker，任务卡片显示已连节点数；另含 2.5.3 的全部加固（原子写、BT 收敛、密码加密、播放手势、自动下一集、sha256 校验等）。",
-  "apk_sha256": "45c753dab94d6a9b9b0842cc56990e319468ae55569ed1260f600f566842c952",
+  "notes": "2.5.5：设置里可以自己填 tracker（每行一个，支持 udp/http/https/wss，可一键填入推荐或从剪贴板粘贴），保存后新任务自动带上、也会补到已有任务；修复卡在获取元数据问题（DHT 恢复、补公共 tracker、显示已连节点数）。",
+  "apk_sha256": "d9e3e462d9692da787e4bb35b225eaebaa3681bd554b978212abd6c08dfad96d",
   "mac": "https://gitee.com/xyqjq/mag-player/releases/download/v2.5.3/MagPlayer-2.5.3.dmg",
   "mac_backup": "https://github.com/xyqjq/mag-player/releases/download/v2.5.3/MagPlayer-2.5.3.dmg"
 }
