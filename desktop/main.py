@@ -19,7 +19,7 @@ from PySide6.QtCore import QRect, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QLinearGradient, QPainter
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
                                QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLabel,
-                               QLineEdit, QMessageBox, QPushButton, QStyle,
+                               QLineEdit, QMessageBox, QPushButton, QStyle, QTextEdit,
                                QStyledItemDelegate, QTableWidget, QTableWidgetItem,
                                QTabWidget, QVBoxLayout, QWidget)
 
@@ -1638,6 +1638,16 @@ class SettingsDialog(QDialog):
             "公网模式会向路由器请求端口映射，并在 DHT 上公开你的 IP；\n"
             "不想做种/被连接时选「仅本机」或「离线」。")
 
+        self.trk_edit = QTextEdit()
+        self.trk_edit.setFixedHeight(96)
+        self.trk_edit.setPlainText(str(cfg.get("trackers") or ""))
+        self.trk_edit.setPlaceholderText("udp://tracker.example.com:1337/announce（每行一个）")
+        self.sub_edit = QLineEdit(str(cfg.get("tracker_subs") or ""))
+        self.sub_edit.setPlaceholderText("https://cf.trackerslist.com/all.txt（每行一个，可留空）")
+        btn_trk_sub = QPushButton("从订阅地址更新 tracker")
+        btn_trk_sub.setObjectName("ghost")
+        btn_trk_sub.clicked.connect(self.pull_tracker_subs)
+
         # 多设备同步：单独一页，跟截图里的结构一致
         self.sync_info = QLabel("")
         self.sync_info.setObjectName("dim")
@@ -1681,6 +1691,12 @@ class SettingsDialog(QDialog):
         root.addSpacing(8)
         root.addWidget(QLabel("网络"))
         root.addWidget(self.net_mode)
+        root.addSpacing(8)
+        root.addWidget(QLabel("BT tracker（每行一个，内置列表之外再补这些）"))
+        root.addWidget(self.trk_edit)
+        root.addWidget(QLabel("tracker 订阅地址（App 启动时每天自动拉一次）"))
+        root.addWidget(self.sub_edit)
+        root.addWidget(btn_trk_sub)
         root.addSpacing(10)
         root.addWidget(QLabel("播放"))
         root.addWidget(self.chk_hdr)
@@ -1708,6 +1724,26 @@ class SettingsDialog(QDialog):
         SyncDialog(p, self.engine, p.history, p.movie_lib, p.site_store).exec()
         self.refresh_sync_info()
 
+    def pull_tracker_subs(self):
+        subs = self.sub_edit.text().strip()
+        if not subs:
+            QMessageBox.information(self, "提示", "先填订阅地址，比如 https://cf.trackerslist.com/all.txt")
+            return
+        cfg = self.engine.cfg
+        cfg["trackers"] = self.trk_edit.toPlainText().strip()
+        cfg["tracker_subs"] = subs
+        self.engine.save_cfg()
+        QMessageBox.information(self, "提示", "正在从订阅地址拉取，完成后会提示…")
+        def work():
+            added = self.engine.refresh_trackers_from_subs()
+            def done():
+                self.trk_edit.setPlainText(str(self.engine.cfg.get("trackers") or ""))
+                QMessageBox.information(self, "完成",
+                                        f"新增 {added} 个 tracker，已保存并补到已有任务。" if added
+                                        else "没拉到新 tracker（检查地址或网络）。")
+            QTimer.singleShot(0, done)
+        threading.Thread(target=work, daemon=True).start()
+
     def pick_dir(self):
         d = QFileDialog.getExistingDirectory(self, "选择下载目录", self.dir_edit.text())
         if d:
@@ -1733,6 +1769,8 @@ class SettingsDialog(QDialog):
         cfg["audio_passthrough"] = bool(self.chk_spdif.isChecked())
         cfg["audio_exclusive"] = bool(self.chk_exclusive.isChecked())
         cfg["allow_online_translate"] = bool(self.chk_translate.isChecked())
+        cfg["trackers"] = self.trk_edit.toPlainText().strip()
+        cfg["tracker_subs"] = self.sub_edit.text().strip()
         self.engine.save_cfg()
         self.accept()
 

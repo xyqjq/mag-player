@@ -5,15 +5,19 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
 import sys
 import threading
 import time
+import urllib.request
 from pathlib import Path
 
 import libtorrent as lt
+
+log = logging.getLogger("engine")
 
 from media_formats import DISC_EXT, SUB_EXT, VIDEO_EXT
 from storage import atomic_write_bytes, atomic_write_json, load_json_with_backup
@@ -63,6 +67,13 @@ class Engine:
         self._build()
         self._load_tasks()
         threading.Thread(target=self._tick, daemon=True).start()
+        # tracker 订阅：启动时若离上次更新超过 20 小时，后台静默拉一次
+        try:
+            if (str(self.cfg.get("tracker_subs") or "").strip()
+                    and time.time() - float(self.cfg.get("tracker_sub_last") or 0) > 20 * 3600):
+                threading.Thread(target=self.refresh_trackers_from_subs, daemon=True).start()
+        except Exception:
+            pass
 
     # ---------------- 会话
     def network_mode(self) -> str:
@@ -99,6 +110,93 @@ class Engine:
             self.ses.add_dht_node(("dht.transmissionbt.com", 6881))
         except Exception:
             pass
+
+    # ---------------- tracker
+    DEFAULT_TRACKERS = (
+        "udp://tracker.opentrackr.org:1337/announce",
+        "udp://open.tracker.cl:1337/announce",
+        "udp://tracker.openbittorrent.com:6969/announce",
+        "udp://opentracker.i2p.rocks:6969/announce",
+        "https://tracker.gbitt.info:443/announce",
+        "udp://tracker.torrent.eu.org:451/announce",
+    )
+    TRACKER_RE = re.compile(r"""(?i)(udp|https?|wss)://[^\s"'<>,]+""")
+
+    def custom_trackers(self):
+        """用户自己填的 tracker（设置里每行一个），规范化后去重"""
+        raw = str(self.cfg.get("trackers") or "")
+        out = []
+        for line in re.split(r"[\n,，\s]+", raw):
+            u = line.strip()
+            if not u or not re.match(r"(?i)(udp|https?|wss)://", u):
+                continue
+            if u.find("/", u.find("://") + 3) < 0:
+                u += "/announce"
+            if u not in out:
+                out.append(u)
+        return out
+
+    def all_trackers(self):
+        out = list(self.DEFAULT_TRACKERS)
+        for t in self.custom_trackers():
+            if t not in out:
+                out.append(t)
+        return out
+
+    @classmethod
+    def parse_trackers(cls, text):
+        """从订阅文本里挑 tracker（每行一个或 JSON/带引号都行，支持 IPv6 方括号）"""
+        found = []
+        for m in cls.TRACKER_RE.finditer(text or ""):
+            u = m.group().strip()
+            if len(u) > 12 and ("/announce" in u or re.search(r":\d{2,5}", u)):
+                if u not in found:
+                    found.append(u)
+        return found
+
+    def apply_trackers_to_all(self):
+        """把内置+自定义 tracker 补到所有已有任务"""
+        n = 0
+        for it in list(self.items.values()):
+            h = it.get("h")
+            if h is None:
+                continue
+            for t in self.all_trackers():
+                try:
+                    h.add_tracker(t)
+                    n += 1
+                except Exception:
+                    pass
+        return n
+
+    def refresh_trackers_from_subs(self):
+        """拉订阅地址里的 tracker，合并进自定义列表并补到已有任务，返回新增数"""
+        subs = str(self.cfg.get("tracker_subs") or "").strip()
+        if not subs:
+            return 0
+        fresh = []
+        for url in re.split(r"[\n,，\s]+", subs):
+            url = url.strip()
+            if not url:
+                continue
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "MagPlayer tracker-sub"})
+                with urllib.request.urlopen(req, timeout=12) as r:
+                    data = r.read(2_000_000).decode("utf-8", "ignore")
+                for t in self.parse_trackers(data):
+                    if t not in fresh:
+                        fresh.append(t)
+            except Exception as e:
+                log.warning("订阅地址拉取失败 %s -> %s", url, e)
+        cur = self.custom_trackers()
+        added = [t for t in fresh if t not in cur]
+        if added:
+            self.cfg["trackers"] = "\n".join(cur + added)
+            self.cfg["tracker_sub_last"] = time.time()
+            self.save_cfg()
+            self.apply_trackers_to_all()
+            log.info("订阅更新 tracker：新增 %d 个，共 %d 个", len(added), len(cur) + len(added))
+        return len(added)
 
     # ---------------- 工具
     @staticmethod
@@ -322,6 +420,11 @@ class Engine:
         if not uri.lower().startswith("magnet:"):
             raise ValueError("只支持 magnet: 开头的磁力链接")
         p = lt.parse_magnet_uri(uri)
+        for _t in self.all_trackers():
+            try:
+                p.trackers.append(_t)
+            except Exception:
+                pass
         p.save_path = str(self.dl_dir)
         p.flags |= lt.torrent_flags.sequential_download
         p.flags &= ~lt.torrent_flags.paused
@@ -338,6 +441,11 @@ class Engine:
 
     def add_torrent_file(self, path: str) -> str:
         ti = lt.torrent_info(path)
+        for _t in self.all_trackers():
+            try:
+                ti.add_tracker(_t)
+            except Exception:
+                pass
         p = lt.add_torrent_params()
         p.ti = ti
         p.save_path = str(self.dl_dir)
