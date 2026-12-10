@@ -17,6 +17,7 @@ public class SettingsActivity extends AppCompatActivity {
 
     private EditText inServer, inUser, inPass;
     private Switch swEnable;
+    private Switch swSoftVideo;
     private CheckBox cbHistory, cbFavorites, cbSites;
     private TextView syncState, dir;
 
@@ -28,6 +29,8 @@ public class SettingsActivity extends AppCompatActivity {
         inUser = findViewById(R.id.inUser);
         inPass = findViewById(R.id.inPass);
         swEnable = findViewById(R.id.swEnable);
+        swSoftVideo = findViewById(R.id.swSoftVideo);
+        swSoftVideo.setChecked(Sync.prefs(this).getBoolean("soft_video", true));
         cbHistory = findViewById(R.id.cbHistory);
         cbFavorites = findViewById(R.id.cbFavorites);
         cbSites = findViewById(R.id.cbSites);
@@ -113,6 +116,7 @@ public class SettingsActivity extends AppCompatActivity {
                 .putString(Sync.K_USER, inUser.getText().toString().trim())
                 .putString(Sync.K_PASS, inPass.getText().toString())
                 .putBoolean(Sync.K_ENABLED, swEnable.isChecked())
+                .putBoolean("soft_video", swSoftVideo.isChecked())
                 .putString(Sync.K_ITEMS, items.toString())
                 .apply();
         Toast.makeText(this, "已保存", Toast.LENGTH_SHORT).show();

@@ -247,6 +247,27 @@
             android:gravity="center"
             android:text="重看新手教程" />
 
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="视频软解兜底\n手机硬解不了的编码（HEVC 10bit / MPEG-2 等）用 CPU 解，可能发热"
+                android:textColor="@color/text"
+                android:textSize="13sp" />
+
+            <Switch
+                android:id="@+id/swSoftVideo"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content" />
+        </LinearLayout>
+
         <TextView
             android:id="@+id/btnCheckUpdate"
             style="@style/Btn"

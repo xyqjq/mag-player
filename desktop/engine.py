@@ -14,11 +14,7 @@ from pathlib import Path
 
 import libtorrent as lt
 
-VIDEO_EXT = {
-    ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".ts", ".m2ts",
-    ".webm", ".mpg", ".mpeg", ".rmvb", ".m4v", ".3gp",
-}
-SUB_EXT = {".srt", ".vtt", ".ass", ".ssa"}
+from media_formats import DISC_EXT, SUB_EXT, VIDEO_EXT
 
 STATE_NAME = {
     0: "排队校验", 1: "校验文件", 2: "获取元数据", 3: "下载中",

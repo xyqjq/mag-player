@@ -18,6 +18,7 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.MimeTypes;
 import androidx.media3.common.C;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.TrackGroup;
@@ -72,6 +73,9 @@ public class PlayerActivity extends AppCompatActivity {
     private long lastReport = 0;
     private boolean audioMutedFallback = false;   // 音轨解不了时已降级成无声播放
     private boolean audioProbed = false;
+    private boolean videoProbed = false;
+    private boolean stallWarned = false;   // 播了几秒还没有画面：编码解不开
+    private long playbackStartAt = 0;
     private long lastFocus = 0;
     private long pendingResumeMs = 0;   // 上次看到哪儿了，READY 后跳过去
     private boolean resumedOnce = false;
@@ -87,6 +91,8 @@ public class PlayerActivity extends AppCompatActivity {
             renderSubtitle();
             maybeReport();
             maybeFocusWindow();
+            maybeWarnStall();
+            maybeDataHint();
             h.postDelayed(this, 200);
         }
     };
@@ -393,8 +399,10 @@ public class PlayerActivity extends AppCompatActivity {
      * withoutAudio=true 时干脆不选音轨（音轨没有解码器时用）。
      */
     private ExoPlayer newPlayer(boolean stream, boolean withoutAudio) {
-        // 系统解码器优先，AC3/EAC3/DTS/TrueHD 这类系统没有的，由 FFmpeg 软解兜上（档 2）
-        DefaultRenderersFactory rf = new SoftAudioRenderersFactory(this);
+        // 系统解码器优先；声音（AC3/EAC3/DTS/TrueHD）和视频（HEVC 10bit / MPEG-2 等）
+        // 硬解不支持时由 FFmpeg 软解兜上，视频软解可在设置里关掉
+        DefaultRenderersFactory rf = new SoftMediaRenderersFactory(this,
+                Sync.prefs(this).getBoolean("soft_video", true));
         DefaultTrackSelector ts = new DefaultTrackSelector(this);
         if (withoutAudio) {
             ts.setParameters(ts.buildUponParameters()
@@ -406,6 +414,8 @@ public class PlayerActivity extends AppCompatActivity {
                         stream ? 60000 : 120000,
                         stream ? 2000 : 5000,
                         stream ? 4000 : 5000)
+                // 回退缓冲只留 30 秒（边下边播）/ 2 分钟（本地），别一直往后攒
+                .setBackBuffer(stream ? 30000 : 120000, true)
                 .build();
         return new ExoPlayer.Builder(this, rf)
                 .setTrackSelector(ts)
@@ -421,6 +431,7 @@ public class PlayerActivity extends AppCompatActivity {
 
     /** 挂监听：解码失败兜底 + 轨道变化时探测音轨能力 + READY 后自动找字幕 */
     private void attachPlayer(ExoPlayer p, boolean stream, boolean direct) {
+        playbackStartAt = System.currentTimeMillis();
         try {
             StringBuilder sb = new StringBuilder();
             for (int i = 0; i < p.getRendererCount(); i++) {
@@ -451,6 +462,7 @@ public class PlayerActivity extends AppCompatActivity {
             @Override
             public void onTracksChanged(Tracks tracks) {
                 maybeDegradeUnsupportedAudio(tracks, stream);
+                maybeProbeVideo(tracks);
             }
         });
     }
@@ -503,7 +515,9 @@ public class PlayerActivity extends AppCompatActivity {
     private void showFatal(PlaybackException error) {
         String m = error.getMessage() == null ? "" : error.getMessage();
         String hint;
-        if (isIoError(error)) {
+        if (isContainerError(error)) {
+            hint = "这个封装的容器本机还不支持（WMV / RMVB 常见），用桌面版打开试试";
+        } else if (isIoError(error)) {
             // 读文件/读网络失败：多半是没给存储权限，或者文件被移走了
             hint = "读不到这个文件：检查「设置 → 应用 → 磁影 → 权限」里的视频/音频权限，"
                     + "或者确认文件还在原位置";
@@ -513,6 +527,15 @@ public class PlayerActivity extends AppCompatActivity {
             hint = "这个视频编码手机可能不支持（HEVC 10bit / AV1 常见）";
         }
         toast("播放失败：" + (m.length() > 40 ? m.substring(0, 40) : m) + "\n" + hint);
+    }
+
+    /** 解析器认不出容器：ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED / Malformed */
+    private static boolean isContainerError(PlaybackException e) {
+        int c = e.errorCode;
+        return c == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED
+                || c == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED
+                || c == PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED
+                || c == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED;
     }
 
     /** ERROR_CODE_IO_*：读不到数据，不是编解码器的问题 */
@@ -613,7 +636,121 @@ public class PlayerActivity extends AppCompatActivity {
         }
     }
 
+    /**
+     * 起播时先摸一下视频编码的底：
+     * 硬解能解就不打扰；只能软解就提示一句“会发热”；两条路都没有就直说播不了，
+     * 不用等播放器卡几秒再报“格式不支持”。
+     */
+    private void maybeProbeVideo(Tracks tracks) {
+        if (videoProbed || tracks == null) return;
+        Format vf = null;
+        Tracks.Group vg = null;
+        for (Tracks.Group g : tracks.getGroups()) {
+            if (g.getType() != C.TRACK_TYPE_VIDEO) continue;
+            if (g.length > 0) {
+                vg = g;
+                vf = g.getTrackFormat(0);
+            }
+            break;
+        }
+        // 没有任何渲染器认这条视频轨：WMV/老压缩/未知编码，直接说清楚，别让人盯着黑屏
+        if (vg != null && !vg.isSupported()) {
+            videoProbed = true;
+            toast("本机播不了这个视频编码"
+                    + (vf != null && !TextUtils.isEmpty(vf.sampleMimeType)
+                    ? "：" + shortMime(vf.sampleMimeType) : "（WMV / 老式压缩常见）")
+                    + "。建议用桌面版播放，或者换 H.264 / HEVC 的片源");
+            return;
+        }
+        if (vf == null || TextUtils.isEmpty(vf.sampleMimeType)) return;
+        videoProbed = true;
+        if (hasPlatformDecoder(vf)) return;   // 硬解（或系统软解）能解，什么都不用说
+        boolean ffmpeg = false;
+        try {
+            ffmpeg = io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegLibrary
+                    .supportsFormat(vf.sampleMimeType);
+        } catch (Throwable ignored) {
+        }
+        boolean softOn = Sync.prefs(this).getBoolean("soft_video", true);
+        if (ffmpeg && softOn) {
+            toast("本机没有这个视频编码的硬解，已改用 CPU 软解，可能会发热");
+        } else if (!ffmpeg) {
+            toast("本机播不了这个视频编码：" + shortMime(vf.sampleMimeType)
+                    + "。建议用桌面版播放，或者换 H.264 / HEVC 8bit 的片源");
+        }
+    }
+
+    /** 只看系统（MediaCodec）能不能解，不看 FFmpeg */
+    private static boolean hasPlatformDecoder(Format f) {
+        if (TextUtils.isEmpty(f.sampleMimeType)) return true;
+        try {
+            android.media.MediaCodecList list =
+                    new android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS);
+            android.media.MediaFormat mf = new android.media.MediaFormat();
+            mf.setString(android.media.MediaFormat.KEY_MIME, f.sampleMimeType);
+            if (f.width > 0) mf.setInteger(android.media.MediaFormat.KEY_WIDTH, f.width);
+            if (f.height > 0) mf.setInteger(android.media.MediaFormat.KEY_HEIGHT, f.height);
+            return list.findDecoderForFormat(mf) != null;
+        } catch (Throwable e) {
+            return true;
+        }
+    }
+
+    private static String shortMime(String mime) {
+        if (mime == null) return "未知格式";
+        switch (mime) {
+            case MimeTypes.VIDEO_AV1: return "AV1";
+            case MimeTypes.VIDEO_VP9: return "VP9";
+            case MimeTypes.VIDEO_VC1: return "VC-1";
+            case MimeTypes.VIDEO_MPEG2: return "MPEG-2";
+            case MimeTypes.VIDEO_H265: return "HEVC";
+            default: return mime;
+        }
+    }
+
     // ---------- 边下边播：随播放位置挪动下载窗口 ----------
+
+    /** 播了几秒还是没有视频输出：多半是编码/容器解不开，给一句明白话，别黑屏干等 */
+    private long lastDataHint = 0;
+
+    /** 边下边播时卡在“等数据”，给个明确提示，别让用户以为是卡死 */
+    private void maybeDataHint() {
+        if (player == null) return;
+        int st = player.getPlaybackState();
+        long pos = 0;
+        long dur = 0;
+        try {
+            pos = player.getCurrentPosition();
+            dur = player.getDuration();
+        } catch (Throwable ignored) {
+        }
+        boolean waiting = st == Player.STATE_BUFFERING && player.getPlayWhenReady()
+                && pos > 1000 && dur > 0 && pos < dur - 2000;
+        if (!waiting) return;
+        long now = System.currentTimeMillis();
+        if (now - lastDataHint < 15000) return;
+        lastDataHint = now;
+        toast("正在等后面的数据，下载中…");
+    }
+
+    private void maybeWarnStall() {
+        if (stallWarned || playbackStartAt <= 0 || player == null) return;
+        if (System.currentTimeMillis() - playbackStartAt < 4500) return;
+        String name = null;
+        if (directFile != null) name = directFile.getName();
+        else if (file != null) name = file.name;
+        if (name == null || !Engine.isVideo(name)) return;      // 纯音频不管
+        if (player.getVideoFormat() != null) return;            // 已经有画面了
+        int st = player.getPlaybackState();
+        if (st == Player.STATE_IDLE) return;
+        // BUFFERING 也可能是“解不开所以永远等第一帧”，
+        // 用“已经攒够 2 秒数据仍然没有画面格式”来区分“还在读”和“读到了但解不了”
+        boolean hasData = st == Player.STATE_READY || st == Player.STATE_ENDED
+                || player.getTotalBufferedDuration() > 2000000;
+        if (!hasData) return;
+        stallWarned = true;
+        toast("这个视频本机解不开（老式编码或损坏），建议用桌面版播放");
+    }
 
     private void maybeFocusWindow() {
         if (task == null || player == null || file == null || file.size <= 0) return;
