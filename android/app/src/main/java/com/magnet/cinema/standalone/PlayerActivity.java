@@ -493,10 +493,24 @@ public class PlayerActivity extends AppCompatActivity {
 
     private void showFatal(PlaybackException error) {
         String m = error.getMessage() == null ? "" : error.getMessage();
-        String hint = looksLikeAudioError(error)
-                ? "这个音轨没有可用解码器（杜比 AC3/EAC3、DTS 常见），接功放直通或换片源"
-                : "这个视频编码手机可能不支持（HEVC 10bit / AV1 常见）";
+        String hint;
+        if (isIoError(error)) {
+            // 读文件/读网络失败：多半是没给存储权限，或者文件被移走了
+            hint = "读不到这个文件：检查「设置 → 应用 → 磁影 → 权限」里的视频/音频权限，"
+                    + "或者确认文件还在原位置";
+        } else if (looksLikeAudioError(error)) {
+            hint = "这个音轨没有可用解码器（杜比 AC3/EAC3、DTS 常见），接功放直通或换片源";
+        } else {
+            hint = "这个视频编码手机可能不支持（HEVC 10bit / AV1 常见）";
+        }
         toast("播放失败：" + (m.length() > 40 ? m.substring(0, 40) : m) + "\n" + hint);
+    }
+
+    /** ERROR_CODE_IO_*：读不到数据，不是编解码器的问题 */
+    private static boolean isIoError(PlaybackException e) {
+        int c = e.errorCode;
+        return c >= PlaybackException.ERROR_CODE_IO_UNSPECIFIED
+                && c <= PlaybackException.ERROR_CODE_IO_CLEARTEXT_NOT_PERMITTED;
     }
 
     /** 失败原因是不是出在音轨上（媒体库把 AudioSink / AudioTrack / 音频 mime 写进错误链） */
