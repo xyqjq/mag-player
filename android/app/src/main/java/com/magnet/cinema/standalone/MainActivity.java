@@ -103,7 +103,11 @@ public class MainActivity extends AppCompatActivity {
 
         if (Build.VERSION.SDK_INT >= 33) {
             try {
-                requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 11);
+                // 通知（下载进度）+ 视频权限（电影库/直接打开本地文件）一起要
+                requestPermissions(new String[]{
+                        "android.permission.POST_NOTIFICATIONS",
+                        "android.permission.READ_MEDIA_VIDEO",
+                        "android.permission.READ_MEDIA_AUDIO"}, 11);
             } catch (Throwable ignoredEx) {
             }
         }

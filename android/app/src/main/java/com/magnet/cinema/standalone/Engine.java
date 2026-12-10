@@ -73,6 +73,8 @@ public final class Engine {
     private final Map<String, Snap> snaps = new HashMap<>();
     private final Map<String, Map<Integer, String>> pathCache = new HashMap<>();
     private final Set<String> seqApplied = new HashSet<>();
+    private volatile int lastWinStart = -1;
+    private volatile int lastWinEnd = -1;
     private volatile boolean pausedAll = false;
 
     private SessionManager sm;
@@ -481,17 +483,72 @@ public final class Engine {
         });
     }
 
-    /** 开顺序下载：播放时优先拿到「当前文件从头往后」的数据；老版本 jar 没这个方法就跳过 */
+    /**
+     * 顺序下载开关：1.2.0.18 这版 jar 里没有 setSequentialDownload，所以这里只是碰运气；
+     * 真正的「按播放位置优先下载」由 focusPlaybackWindow 用分片 deadline 实现。
+     */
     private void enableSequential(TorrentHandle th, String key) {
         try {
             java.lang.reflect.Method m = TorrentHandle.class.getMethod("setSequentialDownload", boolean.class);
             m.invoke(th, true);
         } catch (Throwable e) {
-            Log.w(TAG, "顺序下载开关不可用：" + e);
+            Log.i(TAG, "jar 无 setSequentialDownload，改用分片 deadline 做窗口优先");
         } finally {
             // 不管成没成，只尝试一次，别每秒都碰
             if (key != null) seqApplied.add(key);
         }
+    }
+
+    /**
+     * 边下边播的「窗口优先」：把 [fromByte, toByte] 覆盖到的分片按由近到远设上 deadline，
+     * 播放位置附近的数据先到，拖进度条也能很快接上。
+     * 这样即使没有 setSequentialDownload，也等价于「只顺序下当前这一段」。
+     */
+    public void focusPlaybackWindow(Task t, int idx, long fromByte, long toByte) {
+        jobs.offer(() -> {
+            try {
+                if (sm == null || t == null || TextUtils.isEmpty(t.hash)) return;
+                TorrentHandle th = sm.find(new Sha1Hash(t.hash));
+                if (th == null || !th.isValid()) return;
+                TorrentInfo ti = th.torrentFile();
+                if (ti == null) return;
+                FileStorage fs = ti.files();
+                if (idx < 0 || idx >= fs.numFiles()) return;
+                int pieceLen = fs.pieceLength();
+                int nPieces = fs.numPieces();
+                if (pieceLen <= 0 || nPieces <= 0) return;
+                long fileOff = fs.fileOffset(idx);
+                long fileSize = fs.fileSize(idx);
+                if (fileSize <= 0) return;
+                long lo = Math.max(0, Math.min(fileSize - 1, fromByte));
+                long hi = Math.max(lo, Math.min(fileSize - 1, toByte));
+                int p0 = (int) Math.max(0, (fileOff + lo) / pieceLen);
+                int p1 = (int) Math.min(nPieces - 1, (fileOff + hi) / pieceLen);
+                if (p0 == lastWinStart && p1 == lastWinEnd) return;
+                int oldStart = lastWinStart;
+                int oldEnd = lastWinEnd;
+                lastWinStart = p0;
+                lastWinEnd = p1;
+                // 滑出窗口的旧分片撤掉 deadline，别再占着带宽；新窗口内由近到远排 deadline
+                if (oldStart >= 0 && oldEnd >= oldStart) {
+                    for (int q = oldStart; q <= oldEnd; q++) {
+                        if (q < p0 || q > p1) {
+                            try {
+                                th.resetPieceDeadline(q);
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    }
+                }
+                int d = 0;
+                for (int p = p0; p <= p1; p++) {
+                    th.setPieceDeadline(p, d);
+                    d += 40;
+                }
+            } catch (Throwable e) {
+                Log.d(TAG, "窗口优先下载不可用：" + e);
+            }
+        });
     }
 
     /** 撤销「只下当前集」：所有文件恢复默认优先级，整包一起下 */
@@ -506,6 +563,9 @@ public final class Engine {
                 if (n <= 0) return;
                 Priority[] ps = new Priority[n];
                 for (int i = 0; i < n; i++) ps[i] = Priority.FOUR;
+                th.clearPieceDeadlines();
+                lastWinStart = -1;
+                lastWinEnd = -1;
                 th.prioritizeFiles(ps);
                 seqApplied.remove(keyOf(t));
             } catch (Throwable e) {

@@ -15,6 +15,8 @@ import android.widget.Toast;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.media3.common.AudioAttributes;
+import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.C;
 import androidx.media3.common.PlaybackException;
@@ -22,7 +24,9 @@ import androidx.media3.common.TrackGroup;
 import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.Tracks;
 import androidx.media3.common.Player;
+import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 import androidx.media3.ui.PlayerView;
 
 import java.io.ByteArrayOutputStream;
@@ -41,7 +45,8 @@ public class PlayerActivity extends AppCompatActivity {
 
     private ExoPlayer player;
     private PlayerView playerView;
-    private TextView subView, toastView, offsetLabel, subInfo, panel, btnSpeed;
+    private TextView subView, toastView, offsetLabel, subInfo, btnSpeed;
+    private android.view.View panel;   // 面板是个容器，不是文字
     private android.view.View topBar;
     private boolean fsMode = false;
     private Task task;
@@ -64,6 +69,9 @@ public class PlayerActivity extends AppCompatActivity {
     private boolean autoSubTried = false;
     private final Handler h = new Handler(Looper.getMainLooper());
     private long lastReport = 0;
+    private boolean audioMutedFallback = false;   // 音轨解不了时已降级成无声播放
+    private boolean audioProbed = false;
+    private long lastFocus = 0;
 
     private final ActivityResultLauncher<String[]> picker =
             registerForActivityResult(new ActivityResultContracts.OpenDocument(), uri -> {
@@ -75,6 +83,7 @@ public class PlayerActivity extends AppCompatActivity {
         public void run() {
             renderSubtitle();
             maybeReport();
+            maybeFocusWindow();
             h.postDelayed(this, 200);
         }
     };
@@ -83,6 +92,8 @@ public class PlayerActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_player);
+        // 看片时屏幕别灭（全屏/小窗都生效）
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         Engine en = Engine.get(this);
         String direct = getIntent().getStringExtra("path");
         task = en.find(getIntent().getStringExtra("hash"));
@@ -255,23 +266,10 @@ public class PlayerActivity extends AppCompatActivity {
 
     /** 电影库里点开本地文件：不走种子，直接播 */
     private void startDirect(File f) {
-        player = new ExoPlayer.Builder(this).build();
+        player = newPlayer(false, false);
         playerView.setPlayer(player);
         player.setPlayWhenReady(true);
-        player.addListener(new Player.Listener() {
-            @Override
-            public void onPlayerError(PlaybackException error) {
-                toast("播放失败：" + (error.getMessage() == null ? "" : error.getMessage()));
-            }
-
-            @Override
-            public void onPlaybackStateChanged(int state) {
-                if (state == Player.STATE_READY && !autoSubTried) {
-                    autoSubTried = true;
-                    autoFindSubtitleBeside(f);
-                }
-            }
-        });
+        attachPlayer(player, false, true);
         player.setMediaItem(MediaItem.fromUri(Uri.fromFile(f)));
         player.prepare();
         h.removeCallbacks(tick);
@@ -322,23 +320,10 @@ public class PlayerActivity extends AppCompatActivity {
 
     private void beginPlayback(File f, boolean stream) {
         if (!f.exists()) toast("文件还没下载，正在优先补这块数据…");
-        player = new ExoPlayer.Builder(this).build();
+        player = newPlayer(stream, false);
         playerView.setPlayer(player);
         player.setPlayWhenReady(true);
-        player.addListener(new Player.Listener() {
-            @Override
-            public void onPlayerError(PlaybackException error) {
-                retryAfterBuffer(error);
-            }
-
-            @Override
-            public void onPlaybackStateChanged(int state) {
-                if (state == Player.STATE_READY && !autoSubTried) {
-                    autoSubTried = true;
-                    autoFindSubtitle();
-                }
-            }
-        });
+        attachPlayer(player, stream, false);
         player.setMediaItem(MediaItem.fromUri(mediaUri(stream)));
         player.prepare();
         Engine.get(this).boostFile(task, idx);
@@ -347,13 +332,58 @@ public class PlayerActivity extends AppCompatActivity {
         h.post(tick);
     }
 
+    /**
+     * 统一的播放器：硬解失败自动换软解；声音按电影用法拿系统音频焦点、拔耳机暂停；
+     * withoutAudio=true 时干脆不选音轨（音轨没有解码器时用）。
+     */
+    private ExoPlayer newPlayer(boolean stream, boolean withoutAudio) {
+        DefaultRenderersFactory rf = new DefaultRenderersFactory(this)
+                .setEnableDecoderFallback(true);
+        DefaultTrackSelector ts = new DefaultTrackSelector(this);
+        if (withoutAudio) {
+            ts.setParameters(ts.buildUponParameters()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true));
+        }
+        return new ExoPlayer.Builder(this, rf)
+                .setTrackSelector(ts)
+                .setAudioAttributes(new AudioAttributes.Builder()
+                        .setUsage(C.USAGE_MEDIA)
+                        .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                        .build(), true)
+                .setHandleAudioBecomingNoisy(true)
+                .setWakeMode(stream ? C.WAKE_MODE_NETWORK : C.WAKE_MODE_LOCAL)
+                .build();
+    }
+
+    /** 挂监听：解码失败兜底 + 轨道变化时探测音轨能力 + READY 后自动找字幕 */
+    private void attachPlayer(ExoPlayer p, boolean stream, boolean direct) {
+        p.addListener(new Player.Listener() {
+            @Override
+            public void onPlayerError(PlaybackException error) {
+                handlePlaybackError(error, stream);
+            }
+
+            @Override
+            public void onPlaybackStateChanged(int state) {
+                if (state == Player.STATE_READY && !autoSubTried) {
+                    autoSubTried = true;
+                    if (direct) autoFindSubtitleBeside(directFile);
+                    else autoFindSubtitle();
+                }
+            }
+
+            @Override
+            public void onTracksChanged(Tracks tracks) {
+                maybeDegradeUnsupportedAudio(tracks, stream);
+            }
+        });
+    }
+
     /** 边下边播：数据还没到位就等一会儿从原位置续上 */
     private void retryAfterBuffer(PlaybackException error) {
         if (player == null) return;
         if (retries >= 25) {
-            String m = error.getMessage() == null ? "" : error.getMessage();
-            toast("播放失败：" + (m.length() > 50 ? m.substring(0, 50) : m)
-                    + "\n可能是手机不支持这种编码（HEVC / DTS 常见）");
+            showFatal(error);
             return;
         }
         retries++;
@@ -374,6 +404,137 @@ public class PlayerActivity extends AppCompatActivity {
             player.seekTo(resumeAt);
             player.play();
         }, 3000);
+    }
+
+    // ---------- 解码失败：先救能救的，再报错 ----------
+
+    /** 播放出错的总入口：数据没到就续播，音轨解不了就无声播，其它才算真失败 */
+    private void handlePlaybackError(PlaybackException error, boolean stream) {
+        int code = error.errorCode;
+        boolean io = code >= PlaybackException.ERROR_CODE_IO_UNSPECIFIED
+                && code <= PlaybackException.ERROR_CODE_IO_CLEARTEXT_NOT_PERMITTED;
+        if (io && task != null) {
+            retryAfterBuffer(error);
+            return;
+        }
+        if (!audioMutedFallback && looksLikeAudioError(error)) {
+            degradeToSilent(stream, "这条音轨手机解不了");
+            return;
+        }
+        showFatal(error);
+    }
+
+    private void showFatal(PlaybackException error) {
+        String m = error.getMessage() == null ? "" : error.getMessage();
+        String hint = looksLikeAudioError(error)
+                ? "这个音轨没有可用解码器（杜比 AC3/EAC3、DTS 常见），接功放直通或换片源"
+                : "这个视频编码手机可能不支持（HEVC 10bit / AV1 常见）";
+        toast("播放失败：" + (m.length() > 40 ? m.substring(0, 40) : m) + "\n" + hint);
+    }
+
+    /** 失败原因是不是出在音轨上（媒体库把 AudioSink / AudioTrack / 音频 mime 写进错误链） */
+    private static boolean looksLikeAudioError(Throwable e) {
+        for (int i = 0; i < 6 && e != null; i++) {
+            String cls = e.getClass().getSimpleName();
+            String msg = e.getMessage() == null ? "" : e.getMessage();
+            if (cls.contains("Audio") || msg.contains("AudioSink") || msg.contains("AudioTrack")) return true;
+            if (msg.contains("audio/ac3") || msg.contains("audio/eac3")
+                    || msg.contains("audio/vnd.dts") || msg.contains("audio/true-hd")
+                    || msg.contains("audio/x-ms-wma")) return true;
+            Throwable next = e.getCause();
+            if (next == e) break;
+            e = next;
+        }
+        return false;
+    }
+
+    /** 音轨放不出来：重建成只放画面的播放器，进度不丢、画面继续 */
+    private void degradeToSilent(boolean stream, String why) {
+        if (audioMutedFallback) return;
+        audioMutedFallback = true;
+        long pos = 0;
+        if (player != null) {
+            try {
+                pos = player.getCurrentPosition();
+            } catch (Throwable ignored) {
+            }
+            playerView.setPlayer(null);
+            player.release();
+            player = null;
+        }
+        player = newPlayer(stream, true);
+        playerView.setPlayer(player);
+        attachPlayer(player, stream, directFile != null);
+        try {
+            player.setMediaItem(directFile != null
+                    ? MediaItem.fromUri(Uri.fromFile(directFile))
+                    : MediaItem.fromUri(mediaUri(stream)));
+            player.prepare();
+            player.seekTo(pos);
+            player.setPlayWhenReady(true);   // 降级后直接接着放，别卡在暂停
+        } catch (Throwable ignored) {
+        }
+        android.util.Log.i("PlayerActivity", "音轨降级为无声播放：" + why);
+        ((TextView) findViewById(R.id.btnAudio)).setText("音轨 无声");
+        toast(why + "，已切换成无声播放（杜比/DTS 需要手机或功放支持）");
+    }
+
+    /**
+     * 起播时先探音轨：系统里根本没有对应解码器的（DTS、TrueHD、多数设备的 AC3/EAC3），
+     * 与其播到一半报错，不如直接按无声播放，画面先看起来。
+     */
+    private void maybeDegradeUnsupportedAudio(Tracks tracks, boolean stream) {
+        if (audioProbed || audioMutedFallback || tracks == null) return;
+        int groups = 0, supported = 0;
+        for (Tracks.Group g : tracks.getGroups()) {
+            if (g.getType() != C.TRACK_TYPE_AUDIO) continue;
+            for (int i = 0; i < g.length; i++) {
+                groups++;
+                Format f = g.getTrackFormat(i);
+                if (f == null || hasDecoderFor(f)) supported++;
+            }
+        }
+        if (groups == 0) return;   // 轨道还没解析出来，等下一次回调
+        audioProbed = true;
+        if (supported == 0) degradeToSilent(stream, "这个音轨手机没有解码器");
+    }
+
+    /** 系统 MediaCodec 里有没有能解这种音频的解码器 */
+    private static boolean hasDecoderFor(Format f) {
+        if (TextUtils.isEmpty(f.sampleMimeType)) return true;
+        try {
+            android.media.MediaCodecList list =
+                    new android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS);
+            android.media.MediaFormat mf = new android.media.MediaFormat();
+            mf.setString(android.media.MediaFormat.KEY_MIME, f.sampleMimeType);
+            if (f.sampleRate > 0) mf.setInteger(android.media.MediaFormat.KEY_SAMPLE_RATE, f.sampleRate);
+            if (f.channelCount > 0) mf.setInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT, f.channelCount);
+            return list.findDecoderForFormat(mf) != null;
+        } catch (Throwable e) {
+            return true;   // 探测本身失败就别折腾，交给播放器自己去试
+        }
+    }
+
+    // ---------- 边下边播：随播放位置挪动下载窗口 ----------
+
+    private void maybeFocusWindow() {
+        if (task == null || player == null || file == null || file.size <= 0) return;
+        long now = System.currentTimeMillis();
+        if (now - lastFocus < 4000) return;
+        lastFocus = now;
+        try {
+            long dur = player.getDuration();
+            long pos = player.getCurrentPosition();
+            if (dur <= 0) return;
+            long[] pr = Engine.get(this).fileProgress(task, idx);
+            if (pr != null && pr[0] >= pr[1]) return;   // 已经下完整了
+            double ratio = Math.max(0, Math.min(1, (double) pos / dur));
+            long at = (long) (file.size * ratio);
+            long from = Math.max(0, at - 2L * 1024 * 1024);
+            long to = Math.min(file.size, at + 64L * 1024 * 1024);
+            Engine.get(this).focusPlaybackWindow(task, idx, from, to);
+        } catch (Throwable ignored) {
+        }
     }
 
     private void loadPrefs() {
