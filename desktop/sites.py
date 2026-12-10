@@ -87,6 +87,23 @@ class SiteStore:
             arr[idx], arr[j] = arr[j], arr[idx]
             self.save()
 
+    # ---------------- 多设备同步（站点按 url 合并，两边都保留）
+    def merge_remote(self, remote: dict) -> int:
+        for kind in ("movies", "subs"):
+            arr = self.get(kind)
+            urls = {str(x.get("url") or "") for x in arr}
+            for it in (remote or {}).get(kind) or []:
+                if not isinstance(it, dict):
+                    continue
+                url = str(it.get("url") or "").strip()
+                if not url or url in urls:
+                    continue
+                arr.append({"name": str(it.get("name") or url)[:60], "url": url,
+                            "search": str(it.get("search") or "")})
+                urls.add(url)
+        self.save()
+        return sum(len(self.get(k)) for k in ("movies", "subs"))
+
 
 def search_url(site: dict, keyword: str) -> str:
     """把关键字套进站点模板；模板没有 {q} 就用 url 本身"""

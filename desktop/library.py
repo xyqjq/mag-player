@@ -56,7 +56,8 @@ class Library:
         self.file = self.dir / "library.json"
         self.engine = engine
         self.mpv_exe = mpv_exe
-        self.data = {"favorites": {}, "posters": {}, "titles": {}, "hidden": [], "locals": []}
+        self.data = {"favorites": {}, "posters": {}, "titles": {}, "hidden": [], "locals": [],
+                     "fav_removed": {}}
         self._busy: set[str] = set()
         self._lock = threading.Lock()
         self.load()
@@ -73,6 +74,8 @@ class Library:
                     self.data["hidden"] = raw["hidden"]
                 if isinstance(raw.get("locals"), list):
                     self.data["locals"] = raw["locals"]
+                if isinstance(raw.get("fav_removed"), dict):
+                    self.data["fav_removed"] = raw["fav_removed"]
         except Exception:
             pass
 
@@ -88,20 +91,63 @@ class Library:
 
     def add_fav(self, title: str, magnet: str = "", poster: str = "") -> str:
         fid = _hid(magnet or (title + str(time.time())))
+        now = time.time()
         self.data["favorites"][magnet or fid] = {
-            "title": title, "magnet": magnet, "poster": poster, "added": time.time(),
+            "title": title, "magnet": magnet, "poster": poster,
+            "added": now, "updated": now,
         }
+        self.data.get("fav_removed", {}).pop(magnet or fid, None)
         self.save()
         return fid
 
     def del_fav(self, magnet: str):
         self.data["favorites"].pop(magnet, None)
+        # 墓碑：告诉其它设备「这部是主动删的」，合并时不要从云端捡回来
+        if magnet:
+            self.data.setdefault("fav_removed", {})[magnet] = time.time()
         self.save()
 
     def fav_list(self) -> list[dict]:
         out = list(self.data["favorites"].values())
         out.sort(key=lambda x: -(x.get("added") or 0))
         return out
+
+    # ---------------- 多设备同步（收藏）
+    def export_favorites(self) -> dict:
+        return dict(self.data.get("favorites") or {})
+
+    def merge_favorites(self, remote: dict) -> int:
+        """按 key 合并：本地更新的覆盖云端；本地删除的（墓碑）不复活。
+        注意安卓端时间戳是毫秒、PC 端是秒，这里统一换算成秒再比较。"""
+        favs = self.data.setdefault("favorites", {})
+        removed = self.data.setdefault("fav_removed", {})
+        changed = False
+
+        def ts(v) -> float:
+            try:
+                x = float(v or 0)
+            except Exception:
+                return 0.0
+            return x / 1000.0 if x > 1e11 else x
+
+        for key, rv in (remote or {}).items():
+            if not isinstance(rv, dict):
+                continue
+            rts = ts(rv.get("updated") or rv.get("added"))
+            tomb = ts(removed.get(key))
+            if tomb and tomb >= rts:
+                continue
+            cur = favs.get(key)
+            if cur is None or rts >= ts(cur.get("updated") or cur.get("added")):
+                item = dict(rv)
+                item["updated"] = rts
+                item["added"] = ts(item.get("added"))
+                favs[key] = item
+                removed.pop(key, None)
+                changed = True
+        if changed:
+            self.save()
+        return len(favs)
 
 # ---------------- 手动添加的本地影片
     def add_local(self, path: str) -> bool:

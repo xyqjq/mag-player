@@ -100,11 +100,122 @@ public final class MovieLib {
                 o.put("title", title == null ? "未命名" : title);
                 o.put("magnet", magnet == null ? "" : magnet);
                 o.put("added", System.currentTimeMillis());
+                o.put("updated", System.currentTimeMillis());
                 n.put(o);
             } catch (Throwable ignored) {
             }
+        } else if (magnet != null && !magnet.isEmpty()) {
+            // 记一条墓碑，避免别的设备把刚取消的收藏又同步回来
+            markRemoved(c, magnet);
         }
         save(c, "lib_favs", n);
+    }
+
+    /* ---------------- 收藏的多端同步 ---------------- */
+
+    public static final String K_FAV_TOMB = "lib_favs_removed";
+
+    private static JSONObject tomb(Context c) {
+        try {
+            String s = Sync.prefs(c).getString(K_FAV_TOMB, "{}");
+            return new JSONObject(s == null ? "{}" : s);
+        } catch (Throwable e) {
+            return new JSONObject();
+        }
+    }
+
+    private static void markRemoved(Context c, String magnet) {
+        try {
+            JSONObject o = tomb(c);
+            o.put(magnet, System.currentTimeMillis());
+            Sync.prefs(c).edit().putString(K_FAV_TOMB, o.toString()).apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 收藏导出成与 PC 版一致的格式：{"updated":ts,"items":{"<magnet>":{title,magnet,added,updated}}} */
+    public static JSONObject exportFavorites(Context c) {
+        JSONObject items = new JSONObject();
+        try {
+            JSONArray a = arr(c, "lib_favs");
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject o = a.optJSONObject(i);
+                if (o == null) continue;
+                String magnet = o.optString("magnet", "");
+                if (magnet.isEmpty()) continue;
+                if (!o.has("updated")) o.put("updated", o.optLong("added", 0));
+                items.put(magnet, o);
+            }
+            JSONObject out = new JSONObject();
+            out.put("updated", System.currentTimeMillis());
+            out.put("items", items);
+            return out;
+        } catch (Throwable e) {
+            return new JSONObject();
+        }
+    }
+
+    public static int countFavorites(Context c) {
+        return arr(c, "lib_favs").length();
+    }
+
+    /**
+     * 合并云端收藏：按 magnet 取 updated 新者，并尊重本地墓碑（取消收藏的时间）。
+     * 返回合并后收藏数。
+     */
+    public static int mergeFavorites(Context c, String remoteJson) {
+        JSONArray local = arr(c, "lib_favs");
+        if (remoteJson == null || remoteJson.trim().isEmpty()) return local.length();
+        java.util.Map<String, JSONObject> map = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < local.length(); i++) {
+            JSONObject o = local.optJSONObject(i);
+            if (o == null) continue;
+            String mg = o.optString("magnet", "");
+            if (!mg.isEmpty()) map.put(mg, o);
+        }
+        JSONObject tom = tomb(c);
+        try {
+            String t = remoteJson.trim();
+            JSONObject items;
+            if (t.startsWith("{")) {
+                items = new JSONObject(t).optJSONObject("items");
+            } else {
+                items = new JSONObject();
+                JSONArray ra = new JSONArray(t);
+                for (int i = 0; i < ra.length(); i++) {
+                    JSONObject o = ra.optJSONObject(i);
+                    if (o != null && !o.optString("magnet", "").isEmpty()) {
+                        items.put(o.optString("magnet"), o);
+                    }
+                }
+            }
+            if (items != null) {
+                java.util.Iterator<String> keys = items.keys();
+                while (keys.hasNext()) {
+                    String k = keys.next();
+                    JSONObject r = items.optJSONObject(k);
+                    if (r == null) continue;
+                    String magnet = r.optString("magnet", k);
+                    if (magnet.isEmpty()) continue;
+                    long rts = r.optLong("updated", r.optLong("added", 0));
+                    // PC 端时间戳是秒，安卓是毫秒：统一换成毫秒再比，否则毫秒永远赢
+                    if (rts > 0 && rts < 100000000000L) rts *= 1000L;
+                    JSONObject cur = map.get(magnet);
+                    long lts = cur == null ? -1 : cur.optLong("updated", cur.optLong("added", 0));
+                    long tts = tom.optLong(magnet, 0);
+                    if (rts >= lts && rts >= tts) {
+                        r.put("magnet", magnet);
+                        r.put("updated", rts);
+                        map.put(magnet, r);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        JSONArray out = new JSONArray();
+        for (JSONObject o : map.values()) out.put(o);
+        save(c, "lib_favs", out);
+        return out.length();
     }
 
     public static void addLocal(Context c, String path) {

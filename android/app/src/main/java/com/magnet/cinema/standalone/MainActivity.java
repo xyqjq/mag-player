@@ -111,6 +111,7 @@ public class MainActivity extends AppCompatActivity {
         if (!Sync.prefs(this).getBoolean("tour_done", false)) {
             h.postDelayed(this::showTour, 400);
         }
+        Sync.autoSync(this);
         handleIntent(getIntent());
     }
 

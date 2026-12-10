@@ -27,6 +27,8 @@ from library import Library
 from movieui import MovieLibraryDialog
 from sites import SiteStore, clean_keyword, search_url
 from stream import StreamServer
+import sync as syncmod
+from syncui import SyncDialog
 
 APP_NAME = "磁链影院"
 VERSION = "2.4"
@@ -473,6 +475,7 @@ class MainWindow(QWidget):
         self.streamer = streamer
         self.players: list[PlayerDialog] = []
         self.movie_lib = Library(BASE / "data", engine, str(MPV_EXE))
+        self.site_store = SiteStore(BASE / "data" / "sites.json")
         self.setWindowTitle(f"{APP_NAME} {VERSION}")
         self.resize(1060, 700)
         icon = res("icon.ico")
@@ -708,13 +711,17 @@ class MainWindow(QWidget):
         self._add_magnet_text(txt)
 
     def _watch_clipboard(self):
+        # 窗口不在前台时不读剪贴板：既省事，也避免打扰用户在别处复制的内容
+        try:
+            if QApplication.activeWindow() is not self:
+                return
+        except Exception:
+            pass
         try:
             txt = (QApplication.clipboard().text() or "").strip()
         except Exception:
             return
         if not txt or len(txt) > 4000 or not MAGNET_RE.search(txt):
-            return
-        if QApplication.activeWindow() is not self:
             return
         if txt == self._clip_pending or txt == self._clip_ignored:
             return
@@ -967,12 +974,16 @@ class MainWindow(QWidget):
 
     # ---------------- 同步
     def _auto_sync(self):
-        cfg = self.engine.cfg.get("sync") or {}
-        if not (cfg.get("url") or "").strip():
-            return
+        cfg = syncmod.normalize(self.engine.cfg.get("sync") or {})
         try:
-            ok, msg = sync_now(self.history, cfg)
-            QTimer.singleShot(0, lambda: self.status.setText(msg))
+            if cfg.get("enabled") and cfg.get("user"):
+                ok, msg = syncmod.sync_all(self.engine, self.history,
+                                           self.movie_lib, self.site_store)
+                QTimer.singleShot(0, lambda: self.status.setText(msg))
+            elif (cfg.get("url") or "").endswith(".json") and cfg.get("user"):
+                # 旧版单文件配置：只同步播放记录，保持兼容
+                ok, msg = sync_now(self.history, cfg)
+                QTimer.singleShot(0, lambda: self.status.setText(msg))
         except Exception:
             pass
 
@@ -982,6 +993,14 @@ class MainWindow(QWidget):
                 p.close()
             except Exception:
                 pass
+        # 退出前同步一次（勾了「启用同步」才做）
+        try:
+            cfg = syncmod.normalize(self.engine.cfg.get("sync") or {})
+            if cfg.get("enabled") and cfg.get("user"):
+                self.status.setText("正在同步…")
+                syncmod.sync_all(self.engine, self.history, self.movie_lib, self.site_store)
+        except Exception:
+            pass
         self.engine.shutdown()
         self.streamer.stop()
         super().closeEvent(e)
@@ -1269,18 +1288,31 @@ class HistoryDialog(QDialog):
             ts = float(it.get("updated") or 0)
             self.table.setItem(r, 3, QTableWidgetItem(
                 time.strftime("%m-%d %H:%M", time.localtime(ts)) if ts else ""))
-        cfg = self.engine.cfg.get("sync") or {}
-        self.info.setText(f"共 {len(items)} 条 · " +
-                          ("已配置同步：" + (cfg.get("url") or "")[:50] if cfg.get("url")
-                           else "未配置同步（设置 → 记录同步）"))
+        cfg = syncmod.normalize(self.engine.cfg.get("sync") or {})
+        if cfg.get("enabled") or cfg.get("user"):
+            self.info.setText(f"共 {len(items)} 条 · 已配置同步：{cfg.get('url') or ''}")
+        else:
+            self.info.setText(f"共 {len(items)} 条 · 未配置同步（设置 → 多设备同步）")
 
     def do_sync(self):
-        cfg = self.engine.cfg.get("sync") or {}
+        p = self.parent()
+        if p is not None and hasattr(p, "movie_lib"):
+            SyncDialog(p, self.engine, self.history, p.movie_lib, p.site_store).exec()
+            self.reload()
+            return
+        cfg = syncmod.normalize(self.engine.cfg.get("sync") or {})
         self.info.setText("正在同步…")
         QApplication.processEvents()
 
         def work():
-            ok, msg = sync_now(self.history, cfg)
+            try:
+                if cfg.get("user"):
+                    ok, msg = syncmod.sync_all(self.engine, self.history, None, None,
+                                               only="history")
+                else:
+                    ok, msg = sync_now(self.history, cfg)
+            except Exception as e:
+                ok, msg = False, f"同步失败：{e}"
             QTimer.singleShot(0, lambda: (self.info.setText(msg), self.reload()))
 
         threading.Thread(target=work, daemon=True).start()
@@ -1313,9 +1345,8 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.engine = engine
         self.setWindowTitle("设置")
-        self.resize(760, 560)
+        self.resize(680, 480)
         cfg = engine.cfg
-        sync = cfg.get("sync") or {}
 
         self.dir_edit = QLineEdit(str(engine.dl_dir))
         btn_dir = QPushButton("更改")
@@ -1325,19 +1356,18 @@ class SettingsDialog(QDialog):
         d1.addWidget(self.dir_edit, 1)
         d1.addWidget(btn_dir)
 
-        self.root = QLineEdit(str(BASE))
-        self.root.setReadOnly(True)
-        self.sync_url = QLineEdit(sync.get("url") or "")
-        self.sync_user = QLineEdit(sync.get("user") or "")
-        self.sync_pass = QLineEdit(sync.get("pass") or "")
-        self.sync_pass.setEchoMode(QLineEdit.Password)
-        self.sync_url.setPlaceholderText("https://dav.jianguoyun.com/dav/磁链影院/history.json")
         self.down_limit = QLineEdit(str(cfg.get("max_download_rate", 0)))
         self.up_limit = QLineEdit(str(cfg.get("max_upload_rate", 0)))
 
-        tip = QLabel("同步地址指向一个 json 文件，安卓版填同一个地址即可共用记录。"
-                     "坚果云要用「应用密码」，不要用登录密码。限速填 0 表示不限（单位 KB/s）。")
-        tip.setWordWrap(True)
+        # 多设备同步：单独一页，跟截图里的结构一致
+        self.sync_info = QLabel("")
+        self.sync_info.setObjectName("dim")
+        self.sync_info.setWordWrap(True)
+        btn_sync = QPushButton("多设备同步…")
+        btn_sync.clicked.connect(self.open_sync)
+        self.refresh_sync_info()
+
+        tip = QLabel("限速填 0 表示不限（单位 KB/s）。")
         tip.setObjectName("dim")
 
         btn_save = QPushButton("保存")
@@ -1353,16 +1383,12 @@ class SettingsDialog(QDialog):
         root = QVBoxLayout(self)
         root.addWidget(QLabel("下载"))
         root.addLayout(d1)
+        root.addSpacing(10)
+        root.addWidget(QLabel("多设备同步（WebDAV / 坚果云）"))
+        root.addWidget(self.sync_info)
+        root.addWidget(btn_sync)
+        root.addSpacing(4)
         root.addWidget(tip)
-        root.addSpacing(8)
-        root.addWidget(QLabel("记录同步（WebDAV，可与安卓版互通）"))
-        root.addWidget(QLabel("地址"))
-        root.addWidget(self.sync_url)
-        root.addWidget(QLabel("账号"))
-        root.addWidget(self.sync_user)
-        root.addWidget(QLabel("密码 / 应用密码"))
-        root.addWidget(self.sync_pass)
-        root.addSpacing(8)
         lim = QHBoxLayout()
         lim.addWidget(QLabel("下载限速 KB/s"))
         lim.addWidget(self.down_limit)
@@ -1371,6 +1397,23 @@ class SettingsDialog(QDialog):
         root.addLayout(lim)
         root.addStretch(1)
         root.addLayout(bar)
+
+    def refresh_sync_info(self):
+        cfg = syncmod.normalize(self.engine.cfg.get("sync") or {})
+        if cfg.get("user"):
+            state = "已启用" if cfg.get("enabled") else "未启用"
+            self.sync_info.setText(f"{state} · {cfg.get('url') or ''} · 账号 {cfg.get('user')}")
+        else:
+            self.sync_info.setText("还没配置。点下面按钮填坚果云账号和应用密码，"
+                                   "就能在电脑和手机之间同步观看记录、收藏和站点。")
+
+    def open_sync(self):
+        p = self.parent()
+        if p is None or not hasattr(p, "movie_lib"):
+            QMessageBox.information(self, "提示", "请在主窗口里打开「设置 → 多设备同步」。")
+            return
+        SyncDialog(p, self.engine, p.history, p.movie_lib, p.site_store).exec()
+        self.refresh_sync_info()
 
     def pick_dir(self):
         d = QFileDialog.getExistingDirectory(self, "选择下载目录", self.dir_edit.text())
@@ -1381,9 +1424,6 @@ class SettingsDialog(QDialog):
         cfg = self.engine.cfg
         new_dir = Path(self.dir_edit.text().strip() or str(self.engine.dl_dir))
         cfg["download_dir"] = str(new_dir)
-        cfg["sync"] = {"url": self.sync_url.text().strip(),
-                       "user": self.sync_user.text().strip(),
-                       "pass": self.sync_pass.text()}
         try:
             cfg["max_download_rate"] = int(self.down_limit.text().strip() or 0)
             cfg["max_upload_rate"] = int(self.up_limit.text().strip() or 0)

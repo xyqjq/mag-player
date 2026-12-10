@@ -2,6 +2,7 @@ package com.magnet.cinema.standalone;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.text.TextUtils;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -116,6 +117,64 @@ public final class Sites {
         JSONArray arr = new JSONArray();
         for (Site s : list) arr.put(s.toJson());
         Sync.prefs(c).edit().putString(KEY, arr.toString()).apply();
+    }
+
+    /* ---------------- 站点收藏的多端同步 ---------------- */
+
+    /** 导出成与 PC 版一致的格式：{"updated":ts,"movies":[...],"subs":[...]} */
+    public static JSONObject exportJson(Context c) {
+        try {
+            JSONArray movies = new JSONArray();
+            JSONArray subs = new JSONArray();
+            for (Site s : load(c)) {
+                if ("sub".equals(s.kind)) subs.put(s.toJson());
+                else movies.put(s.toJson());
+            }
+            JSONObject out = new JSONObject();
+            out.put("updated", System.currentTimeMillis());
+            out.put("movies", movies);
+            out.put("subs", subs);
+            return out;
+        } catch (Throwable e) {
+            return new JSONObject();
+        }
+    }
+
+    /** 合并云端站点：按 url 去重，本地已有的保留本地（名称/备注不被覆盖）。返回合并后总数。 */
+    public static int mergeRemote(Context c, String remoteJson) {
+        List<Site> local = load(c);
+        if (remoteJson == null || remoteJson.trim().isEmpty()) return local.size();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (Site s : local) seen.add(s.url.toLowerCase());
+        try {
+            String t = remoteJson.trim();
+            JSONObject root;
+            if (t.startsWith("{")) {
+                root = new JSONObject(t);
+            } else {
+                root = new JSONObject();
+                root.put("movies", new JSONArray(t));
+            }
+            String[] groups = {"movies", "subs"};
+            for (String g : groups) {
+                JSONArray arr = root.optJSONArray(g);
+                if (arr == null) continue;
+                for (int i = 0; i < arr.length(); i++) {
+                    Site s = Site.from(arr.optJSONObject(i));
+                    if (s == null) continue;
+                    s.url = fixUrl(s.url);
+                    if (s.url.isEmpty() || seen.contains(s.url.toLowerCase())) continue;
+                    if (TextUtils.isEmpty(s.kind)) s.kind = "subs".equals(g) ? "sub" : "movie";
+                    s.search = s.search == null ? "" : s.search;
+                    s.note = s.note == null ? "" : s.note;
+                    local.add(s);
+                    seen.add(s.url.toLowerCase());
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        save(c, local);
+        return local.size();
     }
 
     public static String fixUrl(String url) {

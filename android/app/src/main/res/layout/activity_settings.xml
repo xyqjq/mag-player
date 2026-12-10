@@ -39,7 +39,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="18dp"
-            android:text="播放记录同步（WebDAV）"
+            android:text="多设备同步（WebDAV / 坚果云）"
             android:textColor="@color/accent"
             android:textSize="13sp"
             android:textStyle="bold" />
@@ -49,17 +49,38 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
             android:lineSpacingExtra="4dp"
-            android:text="填一个指向 json 文件的 WebDAV 地址即可多端同步。坚果云：https://dav.jianguoyun.com/dav/磁链影院/history.json；Nextcloud 类似。PC 版填同一个地址就是同一份记录。"
+            android:text="连接自己的云盘，同步观看记录、收藏与站点。坚果云地址填 https://dav.jianguoyun.com/dav/，账号是坚果云邮箱，密码要在「账户信息 → 安全选项 → 第三方应用管理」里生成的应用密码。PC 端填同一个服务器和账号即可互通。"
             android:textColor="@color/dim"
             android:textSize="11sp" />
 
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="启用 WebDAV"
+                android:textColor="@color/text"
+                android:textSize="13sp" />
+
+            <Switch
+                android:id="@+id/swEnable"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content" />
+        </LinearLayout>
+
         <EditText
-            android:id="@+id/inUrl"
+            android:id="@+id/inServer"
             android:layout_width="match_parent"
             android:layout_height="48dp"
-            android:layout_marginTop="10dp"
+            android:layout_marginTop="8dp"
             android:background="@drawable/bg_input"
-            android:hint="同步文件地址 https://..."
+            android:hint="同步服务器 https://dav.jianguoyun.com/dav/"
             android:inputType="textUri"
             android:paddingLeft="12dp"
             android:paddingRight="12dp"
@@ -73,7 +94,7 @@
             android:layout_height="48dp"
             android:layout_marginTop="8dp"
             android:background="@drawable/bg_input"
-            android:hint="账号（邮箱）"
+            android:hint="账号（坚果云邮箱）"
             android:inputType="textEmailAddress"
             android:paddingLeft="12dp"
             android:paddingRight="12dp"
@@ -87,7 +108,7 @@
             android:layout_height="48dp"
             android:layout_marginTop="8dp"
             android:background="@drawable/bg_input"
-            android:hint="密码 / 应用密码"
+            android:hint="应用密码（不是登录密码）"
             android:inputType="textPassword"
             android:paddingLeft="12dp"
             android:paddingRight="12dp"
@@ -95,32 +116,66 @@
             android:textColorHint="@color/dim"
             android:textSize="13sp" />
 
-        <LinearLayout
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:text="同步内容"
+            android:textColor="@color/text"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <CheckBox
+            android:id="@+id/cbHistory"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="观看记录（自动同步播放进度与历史）"
+            android:textColor="@color/text"
+            android:textSize="13sp" />
+
+        <CheckBox
+            android:id="@+id/cbFavorites"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="收藏（电影库里的收藏）"
+            android:textColor="@color/text"
+            android:textSize="13sp" />
+
+        <CheckBox
+            android:id="@+id/cbSites"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="站点（影视站 / 字幕站收藏）"
+            android:textColor="@color/text"
+            android:textSize="13sp" />
+
+        <TextView
+            android:id="@+id/btnSyncAll"
+            style="@style/Btn"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
-            android:orientation="horizontal">
+            android:gravity="center"
+            android:text="立即同步"
+            android:textColor="@color/accent2" />
 
-            <TextView
-                android:id="@+id/btnSave"
-                style="@style/Btn"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:gravity="center"
-                android:text="保存并同步"
-                android:textColor="@color/accent2" />
+        <TextView
+            android:id="@+id/btnSyncHistory"
+            style="@style/Btn"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:gravity="center"
+            android:text="立即同步观看记录" />
 
-            <TextView
-                android:id="@+id/btnSyncNow"
-                style="@style/Btn"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginLeft="8dp"
-                android:layout_weight="1"
-                android:gravity="center"
-                android:text="只同步不保存" />
-        </LinearLayout>
+        <TextView
+            android:id="@+id/btnSave"
+            style="@style/Btn"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:gravity="center"
+            android:text="保存并同步" />
 
         <TextView
             android:id="@+id/syncState"
