@@ -1,9 +1,9 @@
-# MagPlayer 2.5.3
+# MagPlayer 2.6.0
 
 磁力链接 / 种子文件的**下载 + 边下边播 + 字幕**工具，双端独立运行，不依赖浏览器：
 
 - **Windows 桌面版**：Python + PySide6 界面，libtorrent 下载，mpv 播放。
-- **安卓版**：Java + Media3(ExoPlayer) 播放，jlibtorrent 下载，无需电脑。
+- **安卓版**：Java + Media3(ExoPlayer) 播放，jlibtorrent（libtorrent 2.x）下载，无需电脑。
 
 两端共用同一套播放记录格式，可以通过**坚果云 WebDAV**在多台设备间同步观看进度、收藏和站点。
 

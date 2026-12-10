@@ -1,13 +1,13 @@
 {
-  "version": "2.5.5",
+  "version": "2.6.0",
   "desktop_version": "2.5.1",
   "desktop": "",
-  "apk": "https://gitee.com/xyqjq/mag-player/releases/download/v2.5.5/mag-player-2.5.5.apk",
-  "apk_backup": "https://github.com/xyqjq/mag-player/releases/download/v2.5.5/mag-player-2.5.5.apk",
-  "pc": "https://gitee.com/xyqjq/mag-player/releases/download/v2.5.3/mag-player-2.5.3-src.zip",
-  "pc_backup": "https://github.com/xyqjq/mag-player/releases/download/v2.5.3/mag-player-2.5.3-src.zip",
-  "notes": "2.5.5：设置里可以自己填 tracker（每行一个，支持 udp/http/https/wss，可一键填入推荐或从剪贴板粘贴），保存后新任务自动带上、也会补到已有任务；修复卡在获取元数据问题（DHT 恢复、补公共 tracker、显示已连节点数）。",
-  "apk_sha256": "d9e3e462d9692da787e4bb35b225eaebaa3681bd554b978212abd6c08dfad96d",
+  "apk": "https://gitee.com/xyqjq/mag-player/releases/download/v2.6.0/mag-player-2.6.0.apk",
+  "apk_backup": "https://github.com/xyqjq/mag-player/releases/download/v2.6.0/mag-player-2.6.0.apk",
+  "pc": "https://gitee.com/xyqjq/mag-player/releases/download/v2.6.0/mag-player-2.6.0-src.zip",
+  "pc_backup": "https://github.com/xyqjq/mag-player/releases/download/v2.6.0/mag-player-2.6.0-src.zip",
+  "notes": "2.6.0：安卓下载内核从 jlibtorrent 1.2.0.18 升级到 2.1.3.3（libtorrent 2.x），磁力元数据获取和下载更稳、长期维护；新增 tracker 订阅（填地址自动追加，每天自动更新一次）；设置里可单独保存自定义 tracker 并立即补到已有任务；杜比/DTS 手机没解码器时自动切无声播放并提示，不再整片失败；边下边播优先获取播放窗口附近的分片；修复进播放页必崩的问题。",
+  "apk_sha256": "ebefd1c2fb8c73a05e0951f6c2e10792f616fc4c10b30a6dbc6615fe1c541fd9",
   "mac": "https://gitee.com/xyqjq/mag-player/releases/download/v2.5.3/MagPlayer-2.5.3.dmg",
   "mac_backup": "https://github.com/xyqjq/mag-player/releases/download/v2.5.3/MagPlayer-2.5.3.dmg"
 }
