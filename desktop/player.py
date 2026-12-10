@@ -303,12 +303,23 @@ class MpvWidget(QWidget):
             ]
         # 边下边播（本地 http 流）时把缓存加大，避免一卡一卡或者干脆不出画面
         if url.lower().startswith("http"):
+            if IS_MAC:
+                # macOS 的 mpv 独立窗口：缓存别贪大，不然会等几十秒才出画面
+                args += [
+                    "--cache-secs=6",
+                    "--demuxer-readahead-secs=6",
+                    "--demuxer-max-bytes=64MiB",
+                    "--demuxer-max-back-bytes=16MiB",
+                ]
+            else:
+                # Windows/Linux 保持 2.4/2.5 原来的缓存参数，避免改变旧行为
+                args += [
+                    "--cache-secs=40",
+                    "--demuxer-readahead-secs=40",
+                    "--demuxer-max-bytes=128MiB",
+                    "--demuxer-max-back-bytes=32MiB",
+                ]
             args += [
-                # 边下边播：缓存别贪大，不然 mpv 会等几十秒才出画面
-                "--cache-secs=6",
-                "--demuxer-readahead-secs=6",
-                "--demuxer-max-bytes=64MiB",
-                "--demuxer-max-back-bytes=16MiB",
                 "--network-timeout=90",
                 "--stream-lavf-o=reconnect=1,reconnect_streamed=1",
             ]

@@ -103,9 +103,9 @@ venv-mac/bin/python desktop/test_mpv.py          # mpv IPC / 字幕属性
 venv-mac/bin/python desktop/test_play.py         # 自动生成测试片并走完整播放器链路
 ```
 
-用户数据（播放记录、电影库、站点、封面、字幕缓存）在
-`~/Library/Application Support/磁链影院/`，升级/重装不会丢；如果 exe 同级存在可写的
-`data/` 目录，则优先用便携模式。
+macOS 打包版的用户数据（播放记录、电影库、站点、封面、字幕缓存）在
+`~/Library/Application Support/磁链影院/`，升级/重装不会丢；如果 `.app` 同级存在
+`data/` 目录，则优先用便携模式。Windows/Linux 仍保持 exe 同级 `data/`。
 
 ### 打包成 .app / DMG
 
@@ -137,6 +137,17 @@ ad-hoc 签名只保证本机运行；对外分发仍需 Apple Developer ID 证�
 - 找不到 mpv 时提示 `brew install mpv`；会依次找 `desktop/mpv/mpv`、`/opt/homebrew/bin/mpv`、
   `/usr/local/bin/mpv`、`/Applications/mpv.app/Contents/MacOS/mpv` 和 `PATH`。
 - 截图用 Qt 自己渲染，不依赖 macOS 屏幕录制权限。
+
+### Windows 兼容性
+
+macOS 专用逻辑都按 `sys.platform == "darwin"` 分支，Windows 走原路径：
+
+- mpv 仍是 `--wid` 嵌入 + Windows 命名管道；IPC 的串行读写逻辑未改。
+- HTTP 播放缓存仍是原来的 `cache-secs=40`；macOS 才用 6 秒小缓存。
+- 分片优先级/流式等待只在 macOS 改过；Windows 仍用原来的 `prioritize_files([...7])`。
+- `磁链影院.spec` 已还原为 Windows 原版；macOS 打包用独立的 `build_mac.sh`。
+
+新增的 `--doctor` 是可选入口，不影响正常启动；`test_play.py`/`test_mpv.py` 只是测试脚本跨平台化。
 
 ### 已验证
 

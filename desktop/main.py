@@ -46,18 +46,18 @@ BASE = base_dir()
 
 
 def app_data_dir() -> Path:
-    """打包后的数据目录：优先便携 data/，否则用系统用户目录。"""
+    """macOS 打包版优先便携 data/，否则用 ~/Library/Application Support；
+    Windows/Linux 保持 exe 同级 data/。"""
     if not getattr(sys, "frozen", False):
         return BASE / "data"
     portable = BASE / "data"
     if portable.exists():
         return portable
-    if sys.platform == "darwin":
-        d = Path.home() / "Library" / "Application Support" / APP_NAME
-    elif os.name == "nt":
-        d = Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming")) / APP_NAME
-    else:
-        d = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share")) / APP_NAME
+    # 只有 macOS 的 .app 内部不适合写数据；Windows/Linux 保持原来的
+    # 「exe 同级 data/」行为，避免影响旧版本用户。
+    if sys.platform != "darwin":
+        return portable
+    d = Path.home() / "Library" / "Application Support" / APP_NAME
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -1564,7 +1564,8 @@ def doctor() -> int:
             print(f"  x mpv 无法执行: {e}")
             ok = False
     else:
-        print("  x 没找到 mpv，请执行 brew install mpv")
+        print("  x 没找到 mpv，" + ("请执行 brew install mpv" if sys.platform == "darwin"
+                                    else "请安装 mpv 并加入 PATH"))
         ok = False
 
     try:

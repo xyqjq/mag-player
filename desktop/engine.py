@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import threading
 import time
 from pathlib import Path
@@ -360,7 +361,15 @@ class Engine:
                 return
             fs = ti.files()
             n = fs.num_files()
-            # 注意：不能把播放文件设成 7（最高优先级）。libtorrent 在 piece
+            if sys.platform != "darwin":
+                # Windows/Linux 保持 2.4/2.5 原有逻辑，不改旧版行为
+                prios = [0] * n
+                if 0 <= idx < n:
+                    prios[idx] = 7
+                h.prioritize_files(prios)
+                h.set_sequential_download(True)
+                return
+            # macOS：不能把播放文件设成 7（最高优先级）。libtorrent 在 piece
             # priority 7 下会打乱顺序抢块，实测首片要等到快下完才来；单文件
             # 直接保持默认优先级 + sequential 即可，多文件把别的文件设为 0、
             # 播放文件保持默认 4，仍然按顺序下。
@@ -438,17 +447,23 @@ class Engine:
         def gen():
             pos = start
             end = start + length
-            # 刚开始播放时文件可能还没被 libtorrent 创建，等一会儿再打开，
-            # 否则 HTTP 会立刻返回空 body，mpv 收到 0 字节就直接放弃。
-            f = None
-            t_open = time.time()
-            while f is None:
+            if sys.platform == "darwin":
+                # macOS：刚开始播放时文件可能还没被 libtorrent 创建，等一会儿再打开，
+                # 否则 HTTP 会立刻返回空 body，mpv 收到 0 字节就直接放弃。
+                f = None
+                t_open = time.time()
+                while f is None:
+                    try:
+                        f = open(path, "rb")
+                    except OSError:
+                        if time.time() - t_open > 60:
+                            return
+                        time.sleep(0.15)
+            else:
                 try:
                     f = open(path, "rb")
-                except OSError:
-                    if time.time() - t_open > 60:
-                        return
-                    time.sleep(0.15)
+                except Exception:
+                    return
             with f:
                 idle = 0.0
                 while pos < end:
