@@ -155,6 +155,28 @@ public final class Engine {
         jobs.offer(this::startSession);
     }
 
+    // 磁力链接里常不带 tracker，靠 DHT 之外补几个公共 tracker，元数据能快很多
+    private static final String[] TRACKERS = {
+            "udp://tracker.opentrackr.org:1337/announce",
+            "udp://open.tracker.cl:1337/announce",
+            "udp://tracker.openbittorrent.com:6969/announce",
+            "udp://opentracker.i2p.rocks:6969/announce",
+            "https://tracker.gbitt.info:443/announce",
+            "udp://tracker.torrent.eu.org:451/announce",
+    };
+
+    /** 把公共 tracker 补进磁力链接（已有的不重复加） */
+    static String withTrackers(String magnet) {
+        if (TextUtils.isEmpty(magnet)) return magnet;
+        StringBuilder sb = new StringBuilder(magnet);
+        for (String tr : TRACKERS) {
+            String enc = java.net.URLEncoder.encode(tr);
+            if (magnet.contains(enc) || magnet.contains(tr)) continue;
+            sb.append(sb.indexOf("?") >= 0 ? "&" : "?").append("tr=").append(enc);
+        }
+        return sb.toString();
+    }
+
     /** 网络模式、限速、并发数；默认「只走 tracker」，不主动开 DHT 做公网节点 */
     private void applyNetworkSettings(SessionManager s) {
         try {
@@ -164,8 +186,10 @@ public final class Engine {
             int dlKb = Math.max(0, sp.getInt("bt_dl_limit", 0));
             int ulKb = Math.max(0, sp.getInt("bt_ul_limit", 0));
             com.frostwire.jlibtorrent.SettingsPack pack = s.settings();
-            pack.listenInterfaces("passive".equals(mode) ? "127.0.0.1:6881" : "0.0.0.0:6881");
-            pack.enableDht("public".equals(mode));
+            // 公开：公网监听 + DHT；常规：只回环监听（不让别人连进来做种），但保留 DHT 用来找元数据；
+            // 被动：不回环以外监听、也不开 DHT，只靠磁力里自带的 tracker
+            pack.listenInterfaces("public".equals(mode) ? "0.0.0.0:6881" : "127.0.0.1:6881");
+            pack.enableDht(!"passive".equals(mode));
             pack.activeLimit(maxActive);
             pack.activeDownloads(maxActive);
             pack.activeSeeds(maxActive);
@@ -209,7 +233,7 @@ public final class Engine {
                     ? sm.find(new Sha1Hash(t.hash)) : null;
             if (th != null && th.isValid()) return;
             if (!TextUtils.isEmpty(t.magnet)) {
-                sm.download(t.magnet, root);
+                sm.download(withTrackers(t.magnet), root);
             } else if (!TextUtils.isEmpty(t.torrent)) {
                 File tf = new File(t.torrent);
                 if (!tf.exists()) return;
@@ -289,6 +313,9 @@ public final class Engine {
                         s.finished = st.isFinished();
                         s.paused = t.paused;
                         s.state = stateText(st);
+                        if (!st.hasMetadata()) {
+                            s.state = "获取元数据 · 节点 " + s.peers;
+                        }
                         if (!seqApplied.contains(keyOf(t))) enableSequential(th, keyOf(t));
                         String nm = st.name();
                         if (!TextUtils.isEmpty(nm) && !nm.equals(t.name)) {
