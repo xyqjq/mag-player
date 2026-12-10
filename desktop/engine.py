@@ -296,7 +296,13 @@ class Engine:
                             "save_path": it.get("save_path", ""), "files": []})
         out.sort(key=lambda x: -(x.get("added") or 0))
         self._snap = {x["key"]: x for x in out}
+        self._last_list = out
         return out
+
+    def last_snapshot(self) -> list[dict]:
+        """直接取后台线程最近一次算好的快照，不再重复计算（界面定时器用这个）"""
+        lst = getattr(self, "_last_list", None)
+        return lst if lst is not None else self.snapshot()
 
     def cached(self, key) -> dict:
         return self._snap.get(key, {})

@@ -793,12 +793,27 @@ class PlayerDialog(QDialog):
             self.lbl_tip.setText("翻译失败：" + msg)
 
     # ---------------- 轮询
+    # IPC 读在后台线程做：mpv 卡住时 get() 最长等 3.2 秒，不能堵住界面线程
     def _poll(self):
         if not self.video_widget.alive():
             return
+        if getattr(self, "_poll_busy", False):
+            return
+        self._poll_busy = True
         ipc = self.video_widget.ipc
-        pos = ipc.get("time-pos", 0) or 0
-        dur = ipc.get("duration", 0) or 0
+
+        def work():
+            try:
+                pos = ipc.get("time-pos", 0) or 0
+                dur = ipc.get("duration", 0) or 0
+            except Exception:
+                pos, dur = 0, 0
+            QTimer.singleShot(0, lambda: self._apply_poll(pos, dur))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _apply_poll(self, pos, dur):
+        self._poll_busy = False
         self.lbl_time.setText(f"{fmt(pos)} / {fmt(dur)}")
         if dur > 0 and not self.slider.isSliderDown():
             self.slider.setValue(int(pos * 1000 / dur))

@@ -147,7 +147,12 @@ class MovieLibraryDialog(QDialog):
         self.search.setPlaceholderText("搜片名（回车刷新）")
         self.search.setFixedWidth(200)
         self.search.returnPressed.connect(self.refresh)
-        self.search.textChanged.connect(lambda *_: self.refresh())
+        # 输入防抖：每次按键都重建网格太重，停手 280ms 再刷新
+        self._search_t = QTimer(self)
+        self._search_t.setSingleShot(True)
+        self._search_t.setInterval(280)
+        self._search_t.timeout.connect(self.refresh)
+        self.search.textChanged.connect(lambda *_: self._search_t.start())
         head.addWidget(self.search)
 
         chips = QHBoxLayout()

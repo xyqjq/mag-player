@@ -651,7 +651,7 @@ class MainWindow(QWidget):
         self.setAcceptDrops(True)
         self._clip_timer = QTimer(self)
         self._clip_timer.timeout.connect(self._watch_clipboard)
-        self._clip_timer.start(1600)
+        self._clip_timer.start(2500)
 
         self.rows: list[dict] = []
         self.timer = QTimer(self)
@@ -713,6 +713,8 @@ class MainWindow(QWidget):
         except Exception:
             return
         if not txt or len(txt) > 4000 or not MAGNET_RE.search(txt):
+            return
+        if QApplication.activeWindow() is not self:
             return
         if txt == self._clip_pending or txt == self._clip_ignored:
             return
@@ -846,7 +848,7 @@ class MainWindow(QWidget):
     # ---------------- 数据刷新
     def refresh(self):
         try:
-            data = self.engine.snapshot()
+            data = self.engine.last_snapshot()
         except Exception as e:
             self.status.setText(f"内核异常：{e}")
             return

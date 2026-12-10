@@ -1,6 +1,7 @@
+import os
 import sys, time, tempfile, urllib.request
 from pathlib import Path
-sys.path.insert(0, r"C:\Users\Admin\Doubao\chats\2026-12-10\new-chat-1\magnet-player\desktop")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from engine import Engine, human_size
 from stream import StreamServer
 

@@ -1,7 +1,8 @@
 import sys, subprocess, time, os
-sys.path.insert(0, r"C:\Users\Admin\Doubao\chats\2026-12-10\magnet-player\desktop")
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
 from player import MpvIPC
-mpv = r"C:\Users\Admin\Doubao\chats\2026-12-10\magnet-player\desktop\mpv\mpv.exe"
+mpv = os.path.join(HERE, "mpv", "mpv.exe")
 pipe = "mctest_%d" % os.getpid()
 proc = subprocess.Popen([mpv, "--no-terminal", "--idle=yes", "--vo=null", "--ao=null",
                          "--input-ipc-server=\\\\.\\pipe\\" + pipe],
