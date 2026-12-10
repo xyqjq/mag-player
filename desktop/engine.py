@@ -424,10 +424,17 @@ class Engine:
         def gen():
             pos = start
             end = start + length
-            try:
-                f = open(path, "rb")
-            except Exception:
-                return
+            # 刚开始播放时文件可能还没被 libtorrent 创建，等一会儿再打开，
+            # 否则 HTTP 会立刻返回空 body，mpv 收到 0 字节就直接放弃。
+            f = None
+            t_open = time.time()
+            while f is None:
+                try:
+                    f = open(path, "rb")
+                except OSError:
+                    if time.time() - t_open > 60:
+                        return
+                    time.sleep(0.15)
             with f:
                 idle = 0.0
                 while pos < end:

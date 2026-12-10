@@ -14,6 +14,8 @@
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
 
+    <!-- 明文 HTTP 是给用户自填的站点/tracker 用的（很多小站没有 https），targetSdk 33 下
+         requestLegacyExternalStorage 已经不生效，所以不再声明 -->
     <application
         android:name=".App"
         android:allowBackup="true"
@@ -22,7 +24,6 @@
         android:largeHeap="true"
         android:supportsRtl="true"
         android:usesCleartextTraffic="true"
-        android:requestLegacyExternalStorage="true"
         android:theme="@style/Theme.Magnet">
 
         <activity

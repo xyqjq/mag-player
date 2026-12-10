@@ -25,6 +25,7 @@ import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.Tracks;
 import androidx.media3.common.Player;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
+import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 import androidx.media3.ui.PlayerView;
@@ -72,6 +73,8 @@ public class PlayerActivity extends AppCompatActivity {
     private boolean audioMutedFallback = false;   // 音轨解不了时已降级成无声播放
     private boolean audioProbed = false;
     private long lastFocus = 0;
+    private long pendingResumeMs = 0;   // 上次看到哪儿了，READY 后跳过去
+    private boolean resumedOnce = false;
 
     private final ActivityResultLauncher<String[]> picker =
             registerForActivityResult(new ActivityResultContracts.OpenDocument(), uri -> {
@@ -236,6 +239,8 @@ public class PlayerActivity extends AppCompatActivity {
             Sync.prefs(this).edit().remove("pending_sub").apply();
         }
 
+        // 先算好「上次看到哪儿」，等播放器 READY 再跳过去
+        pendingResumeMs = resumePoint();
         if (directMode) {
             startDirect(directFile);
             return;
@@ -256,6 +261,57 @@ public class PlayerActivity extends AppCompatActivity {
             }
             beginPlayback(f, needStream(idx));
         });
+    }
+
+    /** 上次看到哪儿了（秒）：太靠前/太靠后都不算，避免「刚点开就跳结尾」 */
+    private long resumePoint() {
+        try {
+            String key;
+            int fidx = 0;
+            if (directFile != null) {
+                key = "local:" + Integer.toHexString(directFile.getAbsolutePath().hashCode());
+            } else if (task != null) {
+                key = task.hash;
+                fidx = idx;
+            } else {
+                return 0;
+            }
+            HistoryStore.Item it = HistoryStore.get(this).get(key, fidx);
+            if (it == null || it.pos <= 8) return 0;
+            if (it.dur > 0 && it.pos >= it.dur - 15) return 0;
+            return (long) (it.pos * 1000);
+        } catch (Throwable e) {
+            return 0;
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        // 退出/切后台时把最后位置存一下，下次接着看
+        try {
+            if (player != null && player.getDuration() > 0) report();
+        } catch (Throwable ignored) {
+        }
+        super.onStop();
+    }
+
+    /** READY 后跳回上次的位置，只在第一次生效 */
+    private void applyResume() {
+        if (resumedOnce || pendingResumeMs <= 0 || player == null) return;
+        resumedOnce = true;
+        android.util.Log.i("PlayerActivity", "跳回上次位置 " + pendingResumeMs + "ms");
+        try {
+            player.seekTo(pendingResumeMs);
+            toast("从上次 " + clock(pendingResumeMs) + " 继续播放");
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static String clock(long ms) {
+        long t = Math.max(0, ms) / 1000;
+        long hh = t / 3600, mm = (t % 3600) / 60, ss = t % 60;
+        return hh > 0 ? String.format(Locale.ROOT, "%d:%02d:%02d", hh, mm, ss)
+                : String.format(Locale.ROOT, "%02d:%02d", mm, ss);
     }
 
     /** 当前正在播的视频文件：本地直开就是它自己，种子播放走引擎解析 */
@@ -344,8 +400,16 @@ public class PlayerActivity extends AppCompatActivity {
             ts.setParameters(ts.buildUponParameters()
                     .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true));
         }
+        // 边下边播时缓冲别开太大：大文件（几十 G）按默认 50s 缓冲会吃掉可观内存
+        DefaultLoadControl lc = new DefaultLoadControl.Builder()
+                .setBufferDurationsMs(stream ? 12000 : 50000,
+                        stream ? 60000 : 120000,
+                        stream ? 2000 : 5000,
+                        stream ? 4000 : 5000)
+                .build();
         return new ExoPlayer.Builder(this, rf)
                 .setTrackSelector(ts)
+                .setLoadControl(lc)
                 .setAudioAttributes(new AudioAttributes.Builder()
                         .setUsage(C.USAGE_MEDIA)
                         .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
@@ -365,10 +429,13 @@ public class PlayerActivity extends AppCompatActivity {
 
             @Override
             public void onPlaybackStateChanged(int state) {
-                if (state == Player.STATE_READY && !autoSubTried) {
-                    autoSubTried = true;
-                    if (direct) autoFindSubtitleBeside(directFile);
-                    else autoFindSubtitle();
+                if (state == Player.STATE_READY) {
+                    applyResume();
+                    if (!autoSubTried) {
+                        autoSubTried = true;
+                        if (direct) autoFindSubtitleBeside(directFile);
+                        else autoFindSubtitle();
+                    }
                 }
             }
 
@@ -646,7 +713,7 @@ public class PlayerActivity extends AppCompatActivity {
 
     private void readSubtitleFile(File f) {
         try {
-            String txt = IoUtil.readText(f);
+            String txt = IoUtil.decodeText(IoUtil.readBytes(f));
             if (txt == null) {
                 toast("读取字幕失败");
                 return;
@@ -669,14 +736,8 @@ public class PlayerActivity extends AppCompatActivity {
             int n;
             while ((n = is.read(buf)) > 0) bo.write(buf, 0, n);
             is.close();
-            byte[] data = bo.toByteArray();
-            String txt;
-            try {
-                txt = new String(data, Charset.forName("UTF-8"));
-                if (txt.indexOf('\uFFFD') >= 0) throw new RuntimeException("bad utf8");
-            } catch (Throwable e) {
-                txt = new String(data, Charset.forName("GBK"));
-            }
+            // 字幕编码五花八门：UTF-8 / GBK / GB18030 / Big5 / 带 BOM 的 UTF-16 都要能认
+            String txt = IoUtil.decodeText(bo.toByteArray());
             String name = uri.getLastPathSegment();
             if (name != null && name.contains("/")) name = name.substring(name.lastIndexOf('/') + 1);
             applyCues(SrtParser.parse(txt), name == null ? "外部字幕" : name);

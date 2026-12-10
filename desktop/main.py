@@ -55,8 +55,12 @@ def res(*parts) -> Path:
 
 
 def find_mpv() -> Path:
-    """找 mpv 播放内核：程序目录 mpv/ → PATH → 常见安装位置（Windows）。"""
-    cands: list[Path] = [res("mpv", "mpv.exe")]
+    """找 mpv 播放内核：程序目录 mpv/ → PATH → 各平台常见安装位置。"""
+    cands: list[Path] = [
+        res("mpv", "mpv.exe"),
+        res("mpv", "mpv"),
+        res("mpv", "mpv.app", "Contents", "MacOS", "mpv"),
+    ]
     on_path = shutil.which("mpv")
     if on_path:
         cands.append(Path(on_path))
@@ -65,6 +69,15 @@ def find_mpv() -> Path:
             d = os.environ.get(env)
             if d:
                 cands.append(Path(d) / "mpv" / "mpv.exe")
+    elif sys.platform == "darwin":
+        home = Path.home()
+        for p in ("/opt/homebrew/bin/mpv", "/usr/local/bin/mpv",
+                  "/Applications/mpv.app/Contents/MacOS/mpv",
+                  str(home / "Applications/mpv.app/Contents/MacOS/mpv")):
+            cands.append(Path(p))
+    else:
+        for p in ("/usr/bin/mpv", "/usr/local/bin/mpv", "/snap/bin/mpv"):
+            cands.append(Path(p))
     for p in cands:
         try:
             if p.is_file():
@@ -78,10 +91,17 @@ MPV_EXE = find_mpv()
 
 
 def mpv_missing_text() -> str:
+    if sys.platform == "darwin":
+        hint = ("用 Homebrew 安装：brew install mpv；"
+                "也可以把 mpv 可执行文件放到程序目录的 mpv/ 子目录下。")
+    elif os.name == "nt":
+        hint = ("把 mpv.exe（连同它的 dll）放到程序目录的 mpv\\ 子目录下，"
+                "或者安装 mpv 并把它加入 PATH。")
+    else:
+        hint = "安装 mpv（如 sudo apt install mpv），或把 mpv 放到程序目录的 mpv/ 子目录下。"
     return ("没找到 mpv 播放内核，播放功能不可用。\n\n"
             f"当前查找位置：{MPV_EXE}\n\n"
-            "把 mpv.exe（连同它的 dll）放到程序目录的 mpv\\ 子目录下，"
-            "或者安装 mpv 并把它加入 PATH，然后重启本程序。")
+            f"{hint}\n然后重启本程序。")
 
 
 def ensure_mpv(parent=None) -> bool:
@@ -95,7 +115,7 @@ def ensure_mpv(parent=None) -> bool:
     return False
 
 QSS = """
-* { font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Segoe UI"; }
+* { font-family: __FONT_STACK__; }
 QWidget { background-color:#0a0e14; color:#e8eef7; font-size:13px; }
 QDialog { background-color:#0a0e14; }
 QFrame#card { background-color:#101722; border:1px solid #1c2634; border-radius:14px; }
@@ -149,6 +169,12 @@ QMenu::item { padding:7px 20px; border-radius:8px; }
 QMenu::item:selected { background-color:#1d3a5c; }
 QStatusBar { color:#7d8ea3; }
 """
+
+# macOS 没有微软雅黑，优先用苹方；Windows 仍保持原来的字体顺序
+FONT_STACK = ('"PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", '
+              '"Microsoft YaHei", "Segoe UI"') if sys.platform == "darwin" else (
+              '"Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Segoe UI"')
+QSS = QSS.replace("__FONT_STACK__", FONT_STACK)
 
 
 MAGNET_RE = re.compile(r"magnet:\?[^\s\"'<>]+", re.I)
@@ -1468,8 +1494,8 @@ def main():
             widget.raise_()
             widget.activateWindow()
             QGuiApplication.processEvents()
-            scr = widget.screen() or QGuiApplication.primaryScreen()
-            pm = scr.grabWindow(int(widget.winId()))
+            # macOS 上 QScreen.grabWindow 经常拿不到窗口内容，Qt 自己渲染更可靠
+            pm = widget.grab()
             pm.save(str(BASE / name))
 
         def _shot():

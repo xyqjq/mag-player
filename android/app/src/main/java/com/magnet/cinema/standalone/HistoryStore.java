@@ -163,6 +163,13 @@ public final class HistoryStore {
         Collections.sort(items, (a, b) -> Long.compare(b.updated, a.updated));
     }
 
+    /** 查某一条（种子 hash + 文件序号，或本地文件的 local:xxx + 0），没有返回 null */
+    public synchronized Item get(String key, int idx) {
+        String id = key + ":" + idx;
+        for (Item it : items) if (id.equals(it.id)) return it;
+        return null;
+    }
+
     public synchronized List<Item> list() {
         return new ArrayList<>(items);
     }

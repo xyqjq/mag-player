@@ -7,26 +7,38 @@ import queue
 import re
 import socket
 import subprocess
+import sys
+import tempfile
 import threading
 import time
 from concurrent.futures import Future
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QCursor, QKeySequence, QShortcut
+from PySide6.QtGui import QColor, QCursor, QFont, QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QGridLayout, QHBoxLayout, QLabel,
                                QMessageBox, QProgressDialog, QPushButton, QSlider,
                                QVBoxLayout, QWidget)
 
 TIME_RE = re.compile(r"(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})")
 
+IS_WIN = os.name == "nt"
+IS_MAC = sys.platform == "darwin"
+
 
 def mpv_missing_text(mpv_exe: str) -> str:
     """mpv 没找到时的统一说明文案"""
+    if IS_MAC:
+        hint = ("macOS 可以用 Homebrew 安装：brew install mpv；"
+                "也可以把 mpv 可执行文件放到程序目录的 mpv/ 子目录下。")
+    elif IS_WIN:
+        hint = ("把 mpv.exe（连同它的 dll）放到程序目录的 mpv\\ 子目录下，"
+                "或者安装 mpv 并把 mpv 加入 PATH。")
+    else:
+        hint = "安装 mpv（如 sudo apt install mpv），或把 mpv 放到程序目录的 mpv/ 子目录下。"
     return ("没找到 mpv 播放内核，播放功能不可用。\n\n"
             f"当前查找位置：{mpv_exe}\n\n"
-            "把 mpv.exe（连同它的 dll）放到程序目录的 mpv\\ 子目录下，"
-            "或者安装 mpv 并把 mpv 加入 PATH，然后重启本程序。")
+            f"{hint}\n然后重启本程序。")
 
 
 def parse_srt_text(txt: str):
@@ -62,32 +74,79 @@ def parse_srt_text(txt: str):
 class MpvIPC:
     """和 mpv 的 JSON IPC 通信。
 
+    Windows 走命名管道；macOS / Linux 走 Unix domain socket（mpv 的
+    --input-ipc-server 在 POSIX 上就是普通 socket 文件）。
+
     注意：Windows 命名管道上如果"一个线程阻塞读 + 另一个线程写"，写会卡死
     （实测 ReadFile 挂起后 WriteFile 不再返回）。所以这里把写和读都放在
     同一个后台线程里串行完成：写一条命令，然后读到对应 request_id 的回复为止。
     """
 
-    def __init__(self, pipe_name: str):
+    def __init__(self, pipe_name: str, endpoint: str | None = None):
         self.pipe = pipe_name
+        self.endpoint = endpoint
         self.fd = None
+        self.sock = None
+        self._rbuf = b""
         self.ok = False
         self.dead = False
         self._lock = threading.Lock()
         self._rid = 0
         self._q = queue.Queue()
-        path = "\\\\.\\pipe\\" + pipe_name
+        if IS_WIN:
+            self._connect_pipe()
+        else:
+            self._connect_unix(endpoint or pipe_name)
+        if self.ok:
+            threading.Thread(target=self._loop, daemon=True).start()
+
+    def _connect_pipe(self):
+        path = "\\\\.\\pipe\\" + self.pipe
         for _ in range(100):
             try:
                 self.fd = os.open(path, os.O_RDWR | getattr(os, "O_BINARY", 0))
                 self.ok = True
-                break
+                return
             except OSError:
                 time.sleep(0.1)
-        if self.ok:
-            threading.Thread(target=self._loop, daemon=True).start()
+
+    def _connect_unix(self, path: str):
+        for _ in range(100):
+            s = None
+            try:
+                s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                s.settimeout(3.0)
+                s.connect(path)
+                self.sock = s
+                self.ok = True
+                return
+            except OSError:
+                try:
+                    if s is not None:
+                        s.close()
+                except Exception:
+                    pass
+                time.sleep(0.1)
 
     # ---- 内部：后台串行通道
     def _readline(self, deadline):
+        if self.sock is not None:
+            while time.time() < deadline:
+                i = self._rbuf.find(b"\n")
+                if i >= 0:
+                    line, self._rbuf = self._rbuf[:i], self._rbuf[i + 1:]
+                    return line
+                self.sock.settimeout(max(0.05, deadline - time.time()))
+                try:
+                    chunk = self.sock.recv(65536)
+                except socket.timeout:
+                    return None
+                except OSError:
+                    return None
+                if not chunk:
+                    return None
+                self._rbuf += chunk
+            return None
         buf = b""
         while time.time() < deadline:
             try:
@@ -112,7 +171,10 @@ class MpvIPC:
             if fut.set_running_or_notify_cancel() is False:
                 continue
             try:
-                os.write(self.fd, payload)
+                if self.sock is not None:
+                    self.sock.sendall(payload)
+                else:
+                    os.write(self.fd, payload)
             except OSError as e:
                 if not fut.done():
                     fut.set_result(("__err__", repr(e)))
@@ -164,61 +226,94 @@ class MpvIPC:
         self.dead = True
         self._q.put(None)
         try:
+            if self.sock is not None:
+                self.sock.close()
+        except Exception:
+            pass
+        self.sock = None
+        try:
             if self.fd is not None:
                 os.close(self.fd)
         except Exception:
             pass
         self.fd = None
         self.ok = False
+        if not IS_WIN and self.endpoint:
+            try:
+                os.unlink(self.endpoint)
+            except OSError:
+                pass
 
 
 class MpvWidget(QWidget):
-    """把 mpv 进程渲染到 Qt 窗口里"""
+    """把 mpv 进程渲染到 Qt 窗口里。
+
+    Windows 用 --wid 把 mpv 画面嵌进这个 widget；macOS 的 mpv 不支持
+    --wid 嵌入，会自己开一个播放窗口，这个 widget 只显示提示，控制仍走 IPC。
+    """
 
     failed = Signal(str)
     dbl = Signal()      # 双击画面
     clicked = Signal()  # 单击画面
+    embedded = IS_WIN
 
-    def __init__(self, mpv_exe: str, parent=None):
+    def __init__(self, mpv_exe: str, parent=None, title: str = ""):
         super().__init__(parent)
-        self.setAttribute(Qt.WA_DontCreateNativeAncestors)
-        self.setAttribute(Qt.WA_NativeWindow)
+        if IS_WIN:
+            self.setAttribute(Qt.WA_DontCreateNativeAncestors)
+            self.setAttribute(Qt.WA_NativeWindow)
         self.setMouseTracking(True)
         self.setAutoFillBackground(True)
         self.mpv_exe = mpv_exe
+        self.title = title
         self.proc = None
         self.ipc = None
+        self.endpoint = None
         self.pipe_name = f"magnetcinema_{os.getpid()}_{int(time.time()*1000)%100000}"
 
     def start(self, url: str) -> bool:
-        hwnd = int(self.winId())
         args = [
             self.mpv_exe,
-            f"--wid={hwnd}",
             "--no-terminal",
             "--idle=yes",
             "--force-window=yes",
-            "--osc=no",
-            "--osd-level=0",
             "--keep-open=no",
             "--really-quiet",
-            "--input-default-bindings=no",
-            "--input-vo-keyboard=no",
             "--hwdec=auto-safe",
             "--cache=yes",
         ]
+        if IS_WIN:
+            args[1:1] = [f"--wid={int(self.winId())}", "--osc=no", "--osd-level=0",
+                         "--input-default-bindings=no", "--input-vo-keyboard=no"]
+            endpoint = "\\\\.\\pipe\\" + self.pipe_name
+        else:
+            # POSIX：mpv 在独立窗口播放，IPC 用 Unix domain socket
+            endpoint = str(Path(tempfile.gettempdir()) / f"{self.pipe_name}.sock")
+            self.endpoint = endpoint
+            try:
+                os.unlink(endpoint)
+            except OSError:
+                pass
+            args += [
+                "--osc=yes",              # 独立窗口时给用户 mpv 自带的控制条
+                "--osd-level=1",
+                "--title=" + (self.title or "磁链影院"),
+                "--autofit=1100x620",
+                "--geometry=+80+60",
+            ]
         # 边下边播（本地 http 流）时把缓存加大，避免一卡一卡或者干脆不出画面
         if url.lower().startswith("http"):
             args += [
-                "--cache-secs=40",
-                "--demuxer-readahead-secs=40",
-                "--demuxer-max-bytes=128MiB",
-                "--demuxer-max-back-bytes=32MiB",
+                # 边下边播：缓存别贪大，不然 mpv 会等几十秒才出画面
+                "--cache-secs=6",
+                "--demuxer-readahead-secs=6",
+                "--demuxer-max-bytes=64MiB",
+                "--demuxer-max-back-bytes=16MiB",
                 "--network-timeout=90",
                 "--stream-lavf-o=reconnect=1,reconnect_streamed=1",
             ]
         args += [
-            f"--input-ipc-server=\\\\.\\pipe\\{self.pipe_name}",
+            f"--input-ipc-server={endpoint}",
             "--sub-auto=fuzzy",
             "--sub-font-size=48",
             "--sub-border-size=2.2",
@@ -233,10 +328,25 @@ class MpvWidget(QWidget):
         except Exception as e:
             self.failed.emit(f"启动播放内核失败：{e}")
             return False
-        self.ipc = MpvIPC(self.pipe_name)
+        self.ipc = MpvIPC(self.pipe_name, self.endpoint)
         if not self.ipc.ok:
             self.failed.emit("播放内核没有响应（可能被杀毒软件拦了）")
         return True
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        if self.embedded:
+            return
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor("#070b10"))
+        p.setPen(QColor("#7f93aa"))
+        f = QFont()
+        f.setPointSize(15)
+        p.setFont(f)
+        p.drawText(self.rect().adjusted(24, 24, -24, -24), Qt.AlignCenter,
+                   "视频在独立的 mpv 窗口播放\n\n"
+                   "这个窗口是遥控器：进度 / 字幕 / 音轨 / 全屏\n"
+                   "（双击这里或点「全屏」可让 mpv 全屏）")
 
     def mouseDoubleClickEvent(self, e):
         self.dbl.emit()
@@ -260,21 +370,33 @@ class MpvWidget(QWidget):
                 self.proc.terminate()
         except Exception:
             pass
+        try:
+            if self.ipc:
+                self.ipc.close()
+        except Exception:
+            pass
 
 
 class PlayerDialog(QDialog):
     """播放窗口：画面 + 控制条 + 字幕面板"""
 
+    polled = Signal(float, float, object)
+    translated = Signal(object, bool, str, str)
+
     def __init__(self, mpv_exe: str, title: str, url: str, sub_candidates=None,
                  on_report=None, parent=None):
         super().__init__(parent)
         self.setWindowTitle(title)
-        self.resize(1100, 700)
+        if IS_MAC:
+            # macOS 没有嵌入式画面，本窗口是遥控器，做小一点，别挡住 mpv 窗口
+            self.resize(860, 300)
+        else:
+            self.resize(1100, 700)
         self.setAcceptDrops(True)
         self.on_report = on_report
         self.sub_path = ""
         self.sub_cues = []
-        self.video_widget = MpvWidget(mpv_exe, self)
+        self.video_widget = MpvWidget(mpv_exe, self, title=title)
         self.video_widget.failed.connect(self._on_fail)
 
         self.ctrl = QWidget()          # 控制条容器：全屏时整块隐藏
@@ -309,6 +431,7 @@ class PlayerDialog(QDialog):
         self.btn_pop.setObjectName("ghost")
         self.btn_pop.setToolTip("万一这里黑屏，用 mpv 自己的窗口放同一个流")
         self.btn_pop.clicked.connect(self.open_external)
+        self.btn_pop.setVisible(not IS_MAC)
         self.btn_audio = QPushButton("音效")
         self.btn_audio.setObjectName("ghost")
         self.btn_audio.clicked.connect(self._toggle_audio_panel)
@@ -359,12 +482,17 @@ class PlayerDialog(QDialog):
         self.cmb_font = QComboBox()
         self.cmb_font.setMinimumWidth(180)
         fonts = []
+        if IS_MAC:
+            fonts += ["PingFang SC", "Hiragino Sans GB", "Heiti SC", "Songti SC", "STHeiti"]
         for name in ("微软雅黑", "Microsoft YaHei", "思源黑体", "Noto Sans CJK SC",
                      "宋体", "SimSun", "黑体", "SimHei", "楷体", "KaiTi",
                      "Arial", "Segoe UI", "Tahoma"):
-            fonts.append(name)
+            if name not in fonts:
+                fonts.append(name)
         self.cmb_font.addItems(fonts)
         self.cmb_font.addItem("系统默认")
+        if IS_MAC:
+            self.cmb_font.setCurrentText("PingFang SC")
         self.cmb_font.currentTextChanged.connect(self.set_sub_font)
         pl.addWidget(self.cmb_font, 2, 1, 1, 3)
 
@@ -426,6 +554,9 @@ class PlayerDialog(QDialog):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._poll)
         self.timer.start(400)
+        # 后台线程不能直接碰界面，统一用信号排队回主线程
+        self.polled.connect(self._apply_poll)
+        self.translated.connect(self._translate_done)
         self.last_report = 0
         self.url = url
         self._open_t = time.time()
@@ -453,6 +584,9 @@ class PlayerDialog(QDialog):
 
     # ---------------- 独立窗口兜底
     def open_external(self):
+        if not IS_WIN:
+            self.lbl_tip.setText("macOS 版画面本来就在独立的 mpv 窗口里")
+            return
         try:
             import subprocess
             args = [self.video_widget.mpv_exe, "--force-window=yes", "--osc=yes",
@@ -527,6 +661,15 @@ class PlayerDialog(QDialog):
     def enter_fullscreen(self):
         if self._fs_active:
             return
+        if not IS_WIN:
+            # macOS：全屏的是 mpv 独立窗口；遥控器先最小化，Esc 退出后自动回来
+            self._fs_active = True
+            self._normal_geo = self.geometry()
+            if self.video_widget.ipc:
+                self.video_widget.ipc.set("fullscreen", True)
+                self.video_widget.ipc.command("show-text", "全屏播放中：按 Esc 或 F 退出", 3000)
+            self.showMinimized()
+            return
         self._normal_geo = self.geometry()
         self._fs_active = True
         self._fs_enter_t = time.time()
@@ -542,6 +685,17 @@ class PlayerDialog(QDialog):
 
     def _leave_fullscreen(self):
         if not self._fs_active:
+            return
+        if not IS_WIN:
+            self._fs_active = False
+            try:
+                if self.video_widget.ipc:
+                    self.video_widget.ipc.set("fullscreen", False)
+            except Exception:
+                pass
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
             return
         self._fs_active = False
         self._hide_t.stop()
@@ -780,7 +934,7 @@ class PlayerDialog(QDialog):
                 ok, msg = translate_srt(self.sub_path, out)
             except Exception as e:
                 ok, msg = False, str(e)
-            QTimer.singleShot(0, lambda: self._translate_done(dlg, ok, msg, out))
+            self.translated.emit(dlg, ok, msg, out)
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -796,6 +950,8 @@ class PlayerDialog(QDialog):
     # IPC 读在后台线程做：mpv 卡住时 get() 最长等 3.2 秒，不能堵住界面线程
     def _poll(self):
         if not self.video_widget.alive():
+            if not IS_WIN and self._fs_active:
+                self._leave_fullscreen()
             return
         if getattr(self, "_poll_busy", False):
             return
@@ -806,14 +962,18 @@ class PlayerDialog(QDialog):
             try:
                 pos = ipc.get("time-pos", 0) or 0
                 dur = ipc.get("duration", 0) or 0
+                fs = None if IS_WIN else bool(ipc.get("fullscreen", False))
             except Exception:
-                pos, dur = 0, 0
-            QTimer.singleShot(0, lambda: self._apply_poll(pos, dur))
+                pos, dur, fs = 0, 0, None
+            self.polled.emit(pos, dur, fs)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _apply_poll(self, pos, dur):
+    def _apply_poll(self, pos, dur, fs=None):
         self._poll_busy = False
+        if not IS_WIN and fs is False and self._fs_active:
+            # 用户在 mpv 窗口里按 Esc/F 退出了全屏，把遥控器恢复出来
+            self._leave_fullscreen()
         self.lbl_time.setText(f"{fmt(pos)} / {fmt(dur)}")
         if dur > 0 and not self.slider.isSliderDown():
             self.slider.setValue(int(pos * 1000 / dur))
@@ -822,14 +982,14 @@ class PlayerDialog(QDialog):
             self.load_subtitle(self.sub_candidates[0])
         now = time.time()
         if not self._warned and now - self._open_t > 12:
+            extra = "" if IS_MAC else " —— 点右下角「独立窗口」可以换一种播放方式试试。"
             if dur > 0 and pos < 0.3:
                 self._warned = True
-                self.lbl_tip.setText("12 秒了还没出画面：可能是这个种子暂时没数据，或者显卡解码不对 —— "
-                                     "点右下角「独立窗口」可以换一种播放方式试试。")
+                self.lbl_tip.setText("12 秒了还没出画面：可能是这个种子暂时没数据，或者显卡解码不对" + extra)
             elif dur <= 0:
                 self._warned = True
                 self.lbl_tip.setText("还在等第一个数据包（网上没人给这个文件传数据时会一直等）—— "
-                                     "可以让它多下一会儿，或者点「独立窗口」看是不是同样卡住。")
+                                     "可以让它多下一会儿" + extra)
         if self.on_report and dur > 0 and pos > 3 and now - self.last_report > 10:
             self.last_report = now
             try:
