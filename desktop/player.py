@@ -246,19 +246,22 @@ class MpvIPC:
 
 
 class MpvWidget(QWidget):
-    """把 mpv 进程渲染到 Qt 窗口里。
+    """把 mpv 画面渲染到 Qt 窗口里。
 
-    Windows 用 --wid 把 mpv 画面嵌进这个 widget；macOS 的 mpv 不支持
-    --wid 嵌入，会自己开一个播放窗口，这个 widget 只显示提示，控制仍走 IPC。
+    Windows 用 --wid 把 mpv 进程嵌进这个 widget；macOS 用 libmpv 的 render
+    API 把画面直接画进 QOpenGLWindow，不需要单独的 mpv 窗口。
     """
 
     failed = Signal(str)
     dbl = Signal()      # 双击画面
     clicked = Signal()  # 单击画面
-    embedded = IS_WIN
+    moved = Signal()
+    key_pressed = Signal(int)
+    dropped = Signal(str)
 
     def __init__(self, mpv_exe: str, parent=None, title: str = ""):
         super().__init__(parent)
+        self.embedded = IS_WIN or IS_MAC
         if IS_WIN:
             self.setAttribute(Qt.WA_DontCreateNativeAncestors)
             self.setAttribute(Qt.WA_NativeWindow)
@@ -270,8 +273,37 @@ class MpvWidget(QWidget):
         self.ipc = None
         self.endpoint = None
         self.pipe_name = f"magnetcinema_{os.getpid()}_{int(time.time()*1000)%100000}"
+        self.core = None
+        self.gl = None
+
+    def _start_mac_libmpv(self, url: str) -> bool:
+        """macOS：libmpv 渲染进 QOpenGLWindow，音频/字幕/进度都走同一个句柄。"""
+        try:
+            from libmpv_player import MpvCore, MpvRenderWidget
+            core = MpvCore(self.title)
+        except Exception as e:
+            self.failed.emit("单窗口播放初始化失败：" + str(e))
+            return False
+        self.core = core
+        self.ipc = core
+        self.gl = MpvRenderWidget(core, self)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        lay.addWidget(self.gl)
+        self.gl.failed.connect(self.failed.emit)
+        self.gl.clicked.connect(self.clicked.emit)
+        self.gl.dbl.connect(self.dbl.emit)
+        self.gl.moved.connect(self.moved.emit)
+        self.gl.key_pressed.connect(self.key_pressed.emit)
+        self.gl.dropped.connect(self.dropped.emit)
+        self.gl.ready.connect(lambda: core.load(url))
+        self.setAutoFillBackground(False)
+        return True
 
     def start(self, url: str) -> bool:
+        if IS_MAC:
+            return self._start_mac_libmpv(url)
         args = [
             self.mpv_exe,
             "--no-terminal",
@@ -356,8 +388,7 @@ class MpvWidget(QWidget):
         p.setFont(f)
         p.drawText(self.rect().adjusted(24, 24, -24, -24), Qt.AlignCenter,
                    "视频在独立的 mpv 窗口播放\n\n"
-                   "这个窗口是遥控器：进度 / 字幕 / 音轨 / 全屏\n"
-                   "（双击这里或点「全屏」可让 mpv 全屏）")
+                   "这个窗口是遥控器：进度 / 字幕 / 音轨 / 全屏")
 
     def mouseDoubleClickEvent(self, e):
         self.dbl.emit()
@@ -368,9 +399,27 @@ class MpvWidget(QWidget):
         super().mousePressEvent(e)
 
     def alive(self) -> bool:
+        if IS_MAC:
+            return bool(self.core and self.core.alive())
         return bool(self.proc and self.proc.poll() is None and self.ipc and self.ipc.ok)
 
     def stop(self):
+        if IS_MAC:
+            core, self.core = self.core, None
+            try:
+                if core:
+                    core.quit()
+            except Exception:
+                pass
+            try:
+                if self.gl:
+                    self.gl.cleanup()
+            except Exception:
+                pass
+            if core:
+                # 给后台 poll 线程一点时间退出，再销毁 mpv 句柄
+                QTimer.singleShot(250, core.terminate)
+            return
         try:
             if self.ipc:
                 self.ipc.command("quit")
@@ -398,11 +447,7 @@ class PlayerDialog(QDialog):
                  on_report=None, parent=None):
         super().__init__(parent)
         self.setWindowTitle(title)
-        if IS_MAC:
-            # macOS 没有嵌入式画面，本窗口是遥控器，做小一点，别挡住 mpv 窗口
-            self.resize(860, 300)
-        else:
-            self.resize(1100, 700)
+        self.resize(1100, 700)
         self.setAcceptDrops(True)
         self.on_report = on_report
         self.sub_path = ""
@@ -579,6 +624,9 @@ class PlayerDialog(QDialog):
         self._hide_t.timeout.connect(self._fs_hide_ui)
         self.video_widget.dbl.connect(self.toggle_fullscreen)
         self.video_widget.clicked.connect(self._fs_click)
+        self.video_widget.moved.connect(self._fs_mouse_move)
+        self.video_widget.key_pressed.connect(self._on_video_key)
+        self.video_widget.dropped.connect(self._on_video_drop)
 
         for key, fn in ((Qt.Key_Space, self.toggle_pause),
                         (Qt.Key_F, self.toggle_fullscreen),
@@ -595,6 +643,9 @@ class PlayerDialog(QDialog):
 
     # ---------------- 独立窗口兜底
     def open_external(self):
+        if IS_MAC and getattr(self.video_widget, "embedded", False):
+            self.lbl_tip.setText("当前已经是单窗口内嵌播放")
+            return
         if not IS_WIN:
             self.lbl_tip.setText("macOS 版画面本来就在独立的 mpv 窗口里")
             return
@@ -672,8 +723,8 @@ class PlayerDialog(QDialog):
     def enter_fullscreen(self):
         if self._fs_active:
             return
-        if not IS_WIN:
-            # macOS：全屏的是 mpv 独立窗口；遥控器先最小化，Esc 退出后自动回来
+        if IS_MAC and not getattr(self.video_widget, "embedded", False):
+            # macOS 旧的双窗口模式：全屏的是 mpv 独立窗口，遥控器先最小化
             self._fs_active = True
             self._normal_geo = self.geometry()
             if self.video_widget.ipc:
@@ -697,7 +748,7 @@ class PlayerDialog(QDialog):
     def _leave_fullscreen(self):
         if not self._fs_active:
             return
-        if not IS_WIN:
+        if IS_MAC and not getattr(self.video_widget, "embedded", False):
             self._fs_active = False
             try:
                 if self.video_widget.ipc:
@@ -717,6 +768,30 @@ class PlayerDialog(QDialog):
         self.ctrl.setVisible(True)
         self.lbl_tip.setVisible(True)
         self._fs_show_toast("")
+
+    def _fs_mouse_move(self):
+        if self._fs_active and not self.ctrl.isVisible():
+            self.ctrl.setVisible(True)
+        if self._fs_active:
+            self._hide_t.start(4000)
+
+    def _on_video_drop(self, path):
+        if path.lower().endswith(self.SUB_EXT):
+            self.load_subtitle(path)
+            self.lbl_tip.setText(f"已挂上字幕：{os.path.basename(path)}")
+
+    def _on_video_key(self, key):
+        """原生视频窗口拿到键盘时，转发给和 QShortcut 相同的动作。"""
+        if key == Qt.Key_Space:
+            self.toggle_pause()
+        elif key == Qt.Key_F:
+            self.toggle_fullscreen()
+        elif key == Qt.Key_Escape:
+            self._leave_fullscreen()
+        elif key == Qt.Key_Left:
+            self._seek_rel(-10)
+        elif key == Qt.Key_Right:
+            self._seek_rel(10)
 
     def _fs_click(self):
         """全屏时点一下画面：控制条在"隐藏 / 显示 4 秒后自动收"之间切换"""
@@ -973,7 +1048,8 @@ class PlayerDialog(QDialog):
             try:
                 pos = ipc.get("time-pos", 0) or 0
                 dur = ipc.get("duration", 0) or 0
-                fs = None if IS_WIN else bool(ipc.get("fullscreen", False))
+                fs = None if (IS_WIN or getattr(self.video_widget, "embedded", False)) \
+                    else bool(ipc.get("fullscreen", False))
             except Exception:
                 pos, dur, fs = 0, 0, None
             self.polled.emit(pos, dur, fs)
@@ -982,8 +1058,9 @@ class PlayerDialog(QDialog):
 
     def _apply_poll(self, pos, dur, fs=None):
         self._poll_busy = False
-        if not IS_WIN and fs is False and self._fs_active:
-            # 用户在 mpv 窗口里按 Esc/F 退出了全屏，把遥控器恢复出来
+        if (not IS_WIN and not getattr(self.video_widget, "embedded", False)
+                and fs is False and self._fs_active):
+            # 旧双窗口模式：用户在 mpv 窗口里按 Esc/F 退出了全屏，把遥控器恢复出来
             self._leave_fullscreen()
         self.lbl_time.setText(f"{fmt(pos)} / {fmt(dur)}")
         if dur > 0 and not self.slider.isSliderDown():

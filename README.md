@@ -75,7 +75,7 @@ cd desktop
 
 Windows 桌面版的代码在 macOS 上直接复用，只有「mpv 画面怎么嵌」这一层不同：macOS 的
 mpv 不支持 `--wid` 嵌入（实测给了 hwnd 也会另开窗口），所以 macOS 版改用 **libmpv 的
-render API**，把画面直接画进 Qt 的 `QOpenGLWidget`——单窗口、无独立 mpv 窗口，
+render API**，把画面直接画进 Qt 的 `QOpenGLWindow`（用 `createWindowContainer` 嵌入）——单窗口、无独立 mpv 窗口，
 进度/暂停/seek/倍速/音量/字幕/音轨/全屏都走同一个 libmpv 句柄，
 播放记录/电影库/同步与 Windows 完全一致。
 
@@ -117,11 +117,11 @@ macOS 打包版的用户数据（播放记录、电影库、站点、封面、�
 ./build_mac.sh
 ```
 
-脚本用 PyInstaller 生成 `dist/磁链影院.app`，ad-hoc 签名后打成 `dist/磁链影院.dmg`。
+脚本用 PyInstaller 生成 `.app`，ad-hoc 签名后打成 `dist/磁链影院.dmg`；**DMG 是唯一交付产物**，需要单独 `.app` 时从 DMG 里拖出来。
 构建在 `$TMPDIR` 下完成：仓库放在 iCloud/Documents 时，fileprovider 会给 `.app` 和
 Qt framework 反复写 `com.apple.FinderInfo`，导致 `codesign --verify` 报
 `resource fork, Finder information, or similar detritus not allowed`；在 `/tmp` 构建并签名、
-再 `ditto --noextattr` 拷回可避开。验证方式：
+再 `ditto --noextattr` 把 DMG 拷回可避开；如果把 `.app` 文件夹直接放进 iCloud 目录，fileprovider 会重新加 xattr，所以不复制 `.app`。验证方式：
 
 ```bash
 hdiutil attach -nobrowse -readonly dist/磁链影院.dmg
@@ -135,7 +135,8 @@ ad-hoc 签名只保证本机运行；对外分发仍需 Apple Developer ID 证�
 
 ### 与 Windows 版的差异
 
-- 播放画面在 Qt 窗口里（libmpv render API + `QOpenGLWidget`），不再另开 mpv 窗口；
+- 播放画面在 Qt 窗口里（libmpv render API + `QOpenGLWindow` 原生 surface），不再另开 mpv 窗口；
+  不用 `QOpenGLWidget`：本机 Qt 6.12/macOS 27 上它的图层合成会把控制条倒着复制到顶部且画面全黑。
   「全屏」是 Qt 窗口全屏，控制条自动隐藏，Esc/双击退出。
 - 不再需要 Unix socket / 命名管道 IPC：播放、字幕、音轨、进度都直接调 libmpv。
 - 需要 libmpv（`brew install mpv` 会一并安装，通常是 `/opt/homebrew/lib/libmpv.2.dylib`）；

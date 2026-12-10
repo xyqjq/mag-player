@@ -27,6 +27,7 @@ mkdir -p "$BUILD_ROOT"
   --icon "$ROOT/desktop/icon.icns" \
   --osx-bundle-identifier com.magnet.cinema \
   --add-data "$ROOT/desktop/icon.ico:." \
+  --hidden-import libmpv_player \
   --paths "$ROOT/desktop" \
   --specpath "$BUILD_ROOT/spec" \
   --workpath "$BUILD_ROOT/work" \
@@ -46,11 +47,10 @@ hdiutil create -volname "磁链影院" -srcfolder "$APP" \
 
 mkdir -p "$ROOT/dist"
 rm -rf "$ROOT/dist/磁链影院.app" "$ROOT/dist/磁链影院.dmg"
-# 不复制扩展属性，避免 iCloud 再次写入 FinderInfo
-ditto --norsrc --noextattr "$APP" "$ROOT/dist/磁链影院.app"
+# 只交付 DMG：仓库在 iCloud/Documents 下时，fileprovider 会在拷贝后立刻
+# 给 .app 目录重新写 FinderInfo，dist 里的 .app 无法通过 codesign --verify。
 ditto --norsrc --noextattr "$BUILD_ROOT/磁链影院.dmg" "$ROOT/dist/磁链影院.dmg"
 
 echo
 echo "完成："
-echo "  dist/磁链影院.app"
-echo "  dist/磁链影院.dmg"
+echo "  dist/磁链影院.dmg（内含已签名的 磁链影院.app）"

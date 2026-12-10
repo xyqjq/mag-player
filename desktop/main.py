@@ -33,7 +33,7 @@ import sync as syncmod
 from syncui import SyncDialog
 
 APP_NAME = "磁链影院"
-VERSION = "2.5"
+VERSION = "2.5.1"
 
 
 def base_dir() -> Path:
@@ -1568,6 +1568,23 @@ def doctor() -> int:
                                     else "请安装 mpv 并加入 PATH"))
         ok = False
 
+    if sys.platform == "darwin":
+        try:
+            from libmpv_player import find_libmpv, MpvCore
+            libp = find_libmpv()
+            print(f"libmpv    {libp or '没找到'}")
+            if not libp:
+                print("  x 单窗口播放需要 libmpv（brew install mpv 会一并安装）")
+                ok = False
+            else:
+                lib = MpvCore.library()
+                if not hasattr(lib, "mpv_render_context_create"):
+                    print("  x 这个 libmpv 不支持 render API，无法单窗口播放")
+                    ok = False
+        except Exception as e:
+            print(f"  x libmpv 检查失败: {e}")
+            ok = False
+
     try:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         probe = DATA_DIR / ".doctor_write"
@@ -1644,6 +1661,7 @@ def main():
         QTimer.singleShot(2500, app.quit)
     if "--shot" in sys.argv:
         from PySide6.QtGui import QGuiApplication
+        shot_dir = DATA_DIR if getattr(sys, "frozen", False) else BASE
 
         def _cap(widget, name):
             widget.raise_()
@@ -1651,7 +1669,7 @@ def main():
             QGuiApplication.processEvents()
             # macOS 上 QScreen.grabWindow 经常拿不到窗口内容，Qt 自己渲染更可靠
             pm = widget.grab()
-            pm.save(str(BASE / name))
+            pm.save(str(shot_dir / name))
 
         def _shot():
             _cap(w, "shot_main.png")
@@ -1676,7 +1694,8 @@ def main():
             w = ipc.get("width", 0)
             pos = ipc.get("time-pos", -1)
             try:
-                (BASE / "playtest.log").write_text(
+                log_dir = DATA_DIR if getattr(sys, "frozen", False) else BASE
+                (log_dir / "playtest.log").write_text(
                     f"mpv_ok={bool(w)} width={w} pos={pos}\n", encoding="utf-8")
             except Exception:
                 pass
