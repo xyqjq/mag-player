@@ -1,0 +1,6 @@
+{
+  "version": "2.5",
+  "apk": "https://gitee.com/xyqjq/mag-player/releases/download/v2.5/mag-player-2.5.apk",
+  "pc": "https://gitee.com/xyqjq/mag-player/releases/download/v2.5/mag-player-2.5-src.zip",
+  "notes": "2.5\n• 新增 App 内检查更新：设置页「检查更新」，启动时也会静默检查（每天一次）\n• 主页按钮行改为三等分、等高单行，剪贴板提示独立成行\n• 修复资源库清单卡片按钮排版\n• 多文件种子只下当前这一集、边下边播保持原样"
+}

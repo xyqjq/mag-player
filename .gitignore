@@ -33,3 +33,14 @@ desktop/mpv/
 Thumbs.db
 .idea/
 .vscode/
+
+# ---- 本地构建产物 ----
+dist/
+
+# ---- 本机下载的工具链/缓存 ----
+.brew-cache/
+.tools/
+.venv*/
+
+# ---- 开发记录只留本地，不进仓库 ----
+reports/

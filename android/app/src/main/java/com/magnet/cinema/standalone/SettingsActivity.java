@@ -56,6 +56,9 @@ public class SettingsActivity extends AppCompatActivity {
                                 + "如果系统仍然杀后台（部分国产 ROM），在系统设置里把「磁链影院」的电池优化关掉、允许后台运行即可。")
                         .setPositiveButton("知道了", null)
                         .show());
+        findViewById(R.id.btnCheckUpdate).setOnClickListener(v -> Updater.check(this, true));
+        ((TextView) findViewById(R.id.tvVersion)).setText(
+                "磁链影院 安卓独立版 v" + Updater.version(this) + " · 本机解析磁力，不依赖电脑");
         findViewById(R.id.btnTour).setOnClickListener(v -> {
             Sync.prefs(this).edit().putBoolean("tour_done", false).apply();
             Toast.makeText(this, "回到首页会自动弹出教程", Toast.LENGTH_SHORT).show();

@@ -103,39 +103,61 @@
             android:id="@+id/btnLibrary"
             style="@style/BtnPrimary"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
+            android:layout_height="46dp"
             android:layout_weight="1"
             android:gravity="center"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:paddingLeft="6dp"
+            android:paddingRight="6dp"
+            android:paddingTop="0dp"
+            android:paddingBottom="0dp"
             android:text="🎬 电影库" />
 
         <TextView
             android:id="@+id/btnSites"
             style="@style/BtnPrimary"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="资源库 / 字幕" />
+            android:layout_width="0dp"
+            android:layout_height="46dp"
+            android:layout_weight="1"
+            android:layout_marginLeft="8dp"
+            android:gravity="center"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:paddingLeft="6dp"
+            android:paddingRight="6dp"
+            android:paddingTop="0dp"
+            android:paddingBottom="0dp"
+            android:text="资源库/字幕" />
 
         <TextView
             android:id="@+id/btnTorrent"
             style="@style/Btn"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginLeft="8dp"
-            android:text="导入种子文件" />
-
-        <View
             android:layout_width="0dp"
-            android:layout_height="1dp"
-            android:layout_weight="1" />
-
-        <TextView
-            android:id="@+id/tvClip"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text=""
-            android:textColor="@color/accent2"
-            android:textSize="11sp" />
+            android:layout_height="46dp"
+            android:layout_weight="1"
+            android:layout_marginLeft="8dp"
+            android:gravity="center"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:paddingLeft="6dp"
+            android:paddingRight="6dp"
+            android:paddingTop="0dp"
+            android:paddingBottom="0dp"
+            android:text="导入种子文件" />
     </LinearLayout>
+
+    <TextView
+        android:id="@+id/tvClip"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingLeft="16dp"
+        android:paddingRight="16dp"
+        android:paddingBottom="4dp"
+        android:text=""
+        android:textColor="@color/accent2"
+        android:textSize="11sp"
+        android:visibility="gone" />
 
     <LinearLayout
         android:layout_width="match_parent"

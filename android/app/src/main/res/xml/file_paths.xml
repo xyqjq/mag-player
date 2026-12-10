@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- 自更新下载的安装包放在 App 私有外部目录 update/ 下 -->
+    <external-files-path name="update" path="update/" />
+    <cache-path name="cache" path="." />
+</paths>

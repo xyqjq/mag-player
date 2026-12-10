@@ -112,6 +112,7 @@ public class MainActivity extends AppCompatActivity {
             h.postDelayed(this::showTour, 400);
         }
         Sync.autoSync(this);
+        Updater.autoCheck(this);
         handleIntent(getIntent());
     }
 
@@ -187,18 +188,24 @@ public class MainActivity extends AppCompatActivity {
             if (cs == null) return;
             String text = cs.toString().trim();
             if (!text.toLowerCase(Locale.ROOT).contains("magnet:")) {
-                tvClip.setText("");
+                setClipHint("");
                 return;
             }
             String last = Sync.prefs(this).getString("last_clip", "");
             if (text.equals(last) || clipDialogShowing) {
-                tvClip.setText("剪贴板里已有磁力链接");
+                setClipHint("剪贴板里已有磁力链接");
                 return;
             }
-            tvClip.setText("剪贴板里发现磁力链接");
+            setClipHint("剪贴板里发现磁力链接");
             confirmAdd(text, "检测到剪贴板里的磁力链接");
         } catch (Throwable ignored) {
         }
+    }
+
+    /** 剪贴板提示单独一行显示；空串时整行隐藏，避免挤占按钮宽度 */
+    private void setClipHint(String s) {
+        tvClip.setText(s);
+        tvClip.setVisibility(s == null || s.isEmpty() ? View.GONE : View.VISIBLE);
     }
 
     private void confirmAdd(final String raw, String title) {

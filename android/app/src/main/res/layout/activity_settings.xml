@@ -248,6 +248,15 @@
             android:text="重看新手教程" />
 
         <TextView
+            android:id="@+id/btnCheckUpdate"
+            style="@style/Btn"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:gravity="center"
+            android:text="检查更新" />
+
+        <TextView
             android:id="@+id/btnAbout"
             style="@style/Btn"
             android:layout_width="match_parent"
@@ -261,7 +270,8 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="24dp"
             android:layout_marginBottom="20dp"
-            android:text="磁链影院 安卓独立版 v1.8 · 本机解析磁力，不依赖电脑"
+            android:id="@+id/tvVersion"
+            android:text="磁链影院 安卓独立版 · 本机解析磁力，不依赖电脑"
             android:textColor="@color/dim"
             android:textSize="10sp" />
     </LinearLayout>

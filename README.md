@@ -1,4 +1,4 @@
-# 磁链影院 2.4
+# 磁链影院 2.5
 
 磁力链接 / 种子文件的**下载 + 边下边播 + 字幕**工具，双端独立运行，不依赖浏览器：
 
@@ -6,6 +6,15 @@
 - **安卓版**：Java + Media3(ExoPlayer) 播放，jlibtorrent 下载，无需电脑。
 
 两端共用同一套播放记录格式，可以通过**坚果云 WebDAV**在多台设备间同步观看进度、收藏和站点。
+
+## 下载安装
+
+**[Gitee Release（推荐）](https://gitee.com/xyqjq/mag-player/releases)**
+
+- `mag-player-<版本>.apk`：安卓安装包，直接装；装过旧版会覆盖升级，数据保留。
+- `mag-player-<版本>-src.zip`：完整源码。PC 端没有预编译 exe，按下面「Windows 桌面版」两步跑起来即可。
+- 安卓版自带更新检查：设置页「检查更新」，启动时也会每天静默查一次；更新源是仓库根的
+  [`latest.json`](latest.json)，指向最新 Release 的 APK。
 
 ## 功能
 
@@ -61,7 +70,16 @@ cd desktop
 
 ## 安卓版
 
-用 Android Studio 或命令行构建（需要 JDK 17、Android SDK 33、build-tools 34）：
+需要 JDK 17、Android SDK（platform 33 + build-tools 34）、Gradle 8.x。
+
+一键构建（自动找 JDK/SDK/Gradle，签名后把 APK 放到 `dist/`）：
+
+```bash
+./build_apk.sh          # 签名 release
+./build_apk.sh debug    # debug 包
+```
+
+手工构建也行：
 
 ```powershell
 cd android
@@ -71,6 +89,22 @@ gradlew assembleRelease
 ```
 
 产物在 `android\app\build\outputs\apk\release\`。安装后第一次打开可以看内置的四步教程。
+
+### 自更新怎么发版
+
+App 拉仓库根的 `latest.json` 比版本号，发现更高版本就下载 APK 并调起系统安装器：
+
+```json
+{
+  "version": "2.5",
+  "apk": "https://gitee.com/xyqjq/mag-player/releases/download/v2.5/mag-player-2.5.apk",
+  "notes": "更新说明"
+}
+```
+
+发版顺序：改 `VERSION` 和 `android/app/build.gradle` 的 `versionName`/`versionCode` → `./build_apk.sh` →
+在 Gitee 建 tag `v<版本>` 的 Release 并上传 `dist/mag-player-<版本>.apk` → 更新 `latest.json` 里的
+`version` / `apk` / `notes`。用户装的是同包名同签名的新包，覆盖安装，数据不丢。
 
 ## 多设备同步（坚果云 WebDAV）
 
@@ -129,6 +163,10 @@ sourceCode/
 ├─ android/               安卓版（Java / Media3 / jlibtorrent）
 │  └─ app/src/main/java/com/magnet/cinema/standalone/
 ├─ reports/               开发与修复记录
+├─ VERSION                当前版本号（发版时改这里）
+├─ latest.json            安卓自更新清单（指向最新 Release 的 APK）
+├─ build_apk.sh           一键构建签名 APK → dist/
+├─ dist/                  构建产物（不入库）
 ├─ requirements.txt       桌面版依赖
 ├─ 启动.bat               一键启动桌面版
 └─ 磁链影院.spec          PyInstaller 打包配置
@@ -140,6 +178,7 @@ sourceCode/
 - **加了磁力没速度**：看状态是否停在「正在获取元数据」，冷门资源靠 DHT 找 peer 可能要几分钟；打开路由器的 UPnP 会明显变快。
 - **拖动进度条后卡一下**：正常，那段数据还没下到，程序正在优先补。
 - **播放卡顿/花屏**：编码手机不支持（HEVC 10bit、DTS 音轨常见），换文件或桌面版看。
+- **检查更新失败**：多半是本机网络到 Gitee 不通（代理/DNS），换个网络再点；不影响下载和播放。
 - **同步报 401**：坚果云必须用「应用密码」，不是登录密码；报 404/409 检查目录地址，或用「立即同步」触发自动建目录。
 - **同步后记录没变多**：同一条记录按更新时间只留一条，这是预期行为。
 
