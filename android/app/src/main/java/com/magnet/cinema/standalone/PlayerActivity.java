@@ -75,6 +75,7 @@ public class PlayerActivity extends AppCompatActivity {
     private boolean audioProbed = false;
     private boolean videoProbed = false;
     private boolean stallWarned = false;
+    private boolean compatAsked = false;   // 已经弹过「换兼容模式」的对话框
     private boolean locked = false;
     private android.view.GestureDetector gd;
     private long pressDownAt = 0;
@@ -651,6 +652,19 @@ public class PlayerActivity extends AppCompatActivity {
         showFatal(error);
     }
 
+    /** 20 秒还解析不出时长：给「继续等 / 换兼容模式」的选择，别让人干等黑屏 */
+    private void askCompatWhileWaiting() {
+        try {
+            new android.app.AlertDialog.Builder(this)
+                    .setTitle("还在等数据")
+                    .setMessage("文件头/尾还没下到（边边下边播常见）。可以继续等，也可以先用兼容模式试试。")
+                    .setPositiveButton("用兼容模式", (d, w) -> openCompatPlayer())
+                    .setNegativeButton("继续等", null)
+                    .show();
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void showFatal(PlaybackException error) {
         String m = error.getMessage() == null ? "" : error.getMessage();
         String hint;
@@ -909,6 +923,10 @@ public class PlayerActivity extends AppCompatActivity {
                 String pct = (pr != null && pr[1] > 0)
                         ? String.format(java.util.Locale.CHINA, "%.1f%%", 100.0 * pr[0] / pr[1]) : "";
                 toast("正在优先下载文件头/尾" + (pct.isEmpty() ? "" : "（" + pct + "）") + "，索引到就能播");
+                if (!compatAsked && now - playbackStartAt > 20000) {
+                    compatAsked = true;
+                    askCompatWhileWaiting();
+                }
             }
             return;
         }

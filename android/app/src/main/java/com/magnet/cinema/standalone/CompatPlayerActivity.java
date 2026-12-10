@@ -127,6 +127,7 @@ public class CompatPlayerActivity extends Activity {
             return;
         }
 
+        toast("已进入兼容模式（libvlc 解码）");
         pendingResumeMs = resumePoint();
         if (pendingResumeMs > 0) toast("从上次 " + clock(pendingResumeMs) + " 继续播放");
 
@@ -190,6 +191,15 @@ public class CompatPlayerActivity extends Activity {
 
     private void updateTime() {
         if (mp == null) return;
+        try {
+            if (tvToast != null) {
+                long len = mp.getLength();
+                if (len <= 0) tvToast.setText("正在等数据：索引还没下到（边下边播常见）");
+                else if (!mp.isPlaying()) tvToast.setText("缓冲中…");
+                else tvToast.setText("");
+            }
+        } catch (Throwable ignored) {
+        }
         try {
             long len = mp.getLength();
             if (len > 0) durMs = len;
