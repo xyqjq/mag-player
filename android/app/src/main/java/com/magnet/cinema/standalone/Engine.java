@@ -238,7 +238,7 @@ public final class Engine {
         java.util.List<String> out = new java.util.ArrayList<>();
         if (text == null) return out;
         java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("(?i)(udp|https?|wss)://[^\\s\"'<>\\[\\],]+").matcher(text);
+                .compile("(?i)(udp|https?|wss)://[^\\s\"'<>,]+").matcher(text);
         while (m.find()) {
             String u = m.group().trim();
             if (u.length() > 12 && (u.contains("/announce") || u.matches("(?i).*:[0-9]{2,5}.*"))) {
