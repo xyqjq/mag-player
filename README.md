@@ -9,7 +9,9 @@
 
 ## 下载安装
 
-**[Gitee Release（推荐）](https://gitee.com/xyqjq/mag-player/releases)**
+**[Gitee Release（推荐）](https://gitee.com/xyqjq/mag-player/releases)** ｜ **[GitHub 备份（镜像）](https://github.com/xyqjq/mag-player/releases)**
+
+> 两个地址的源码和附件一致；Gitee 万一被下架，可以从 GitHub 这边下载。
 
 - `mag-player-<版本>.apk`：安卓安装包，直接装；装过旧版会覆盖升级，数据保留。
 - `mag-player-<版本>-src.zip`：完整源码。PC 端没有预编译 exe，按下面「Windows 桌面版」两步跑起来即可。
