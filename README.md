@@ -266,11 +266,11 @@ App 拉仓库根的 `latest.json` 比版本号，发现更高版本就下载 APK
 
 ```json
 {
-  "version": "2.5.1",
-  "apk": "https://gitee.com/xyqjq/mag-player/releases/download/v2.5.1/mag-player-2.5.1.apk",
-  "apk_backup": "https://github.com/xyqjq/mag-player/releases/download/v2.5.1/mag-player-2.5.1.apk",
-  "pc": "https://gitee.com/xyqjq/mag-player/releases/download/v2.5.1/mag-player-2.5.1-src.zip",
-  "pc_backup": "https://github.com/xyqjq/mag-player/releases/download/v2.5.1/mag-player-2.5.1-src.zip",
+  "version": "2.5.2",
+  "apk": "https://gitee.com/xyqjq/mag-player/releases/download/v2.5.2/mag-player-2.5.2.apk",
+  "apk_backup": "https://github.com/xyqjq/mag-player/releases/download/v2.5.2/mag-player-2.5.2.apk",
+  "pc": "https://gitee.com/xyqjq/mag-player/releases/download/v2.5.2/mag-player-2.5.2-src.zip",
+  "pc_backup": "https://github.com/xyqjq/mag-player/releases/download/v2.5.2/mag-player-2.5.2-src.zip",
   "notes": "更新说明"
 }
 ```
