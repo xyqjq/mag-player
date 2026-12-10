@@ -70,4 +70,7 @@ dependencies {
     implementation 'androidx.media3:media3-exoplayer:1.1.1'
     implementation 'androidx.media3:media3-ui:1.1.1'
     implementation 'com.frostwire:jlibtorrent:1.2.0.18'
+    // 档 2：FFmpeg 软解音频（AC3/EAC3/DTS/TrueHD）。0.5.0 对应 media3 1.1.1，
+    // AAR 直接放在 libs/ 里（jitpack 拉下来不稳定），里面带 4 个 ABI 的 libavcodec
+    implementation files('libs/nextlib-media3ext-0.5.0.aar')
 }

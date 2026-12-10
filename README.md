@@ -68,6 +68,62 @@ cd desktop
 
 产物在 `dist\磁链影院\`，把 `mpv\mpv.exe` 一起放进产物目录即可。
 
+## macOS 桌面版
+
+Windows 桌面版的代码在 macOS 上直接复用，只有「mpv 窗口怎么嵌」这一层不同：macOS 的 mpv
+不支持 `--wid` 嵌入（实测给了 hwnd 也会另开窗口），所以播放时 mpv 单独开一个窗口，
+Qt 播放窗口变成遥控器——进度、暂停、seek、倍速、音量、字幕、音轨、全屏都照常控制，
+播放记录/电影库/同步与 Windows 完全一致。
+
+### 运行
+
+需要 macOS 12+、Homebrew、Python 3.10+（本机验证 Apple Silicon + Python 3.12 + mpv 0.42）。
+
+1. 双击根目录的 **`安装-Mac.command`**：自动 `brew install mpv`、创建 `venv-mac`、装
+   `PySide6-Essentials` 和 `libtorrent`（用清华 PyPI 源，首次约 2-5 分钟）。
+2. 双击 **`启动-Mac.command`**。也可以在终端跑：
+
+   ```bash
+   venv-mac/bin/python desktop/main.py
+   ```
+
+目录名请用 `venv-mac`，**不要用 `.venv-mac` 这种点开头的目录**：Qt 的 `QDir` 默认过滤隐藏目录，
+会把里面的平台插件当成不存在，启动时报 `Could not find the Qt platform plugin "cocoa"`。
+
+自检入口（与 Windows 相同）：
+
+```bash
+venv-mac/bin/python desktop/main.py --selftest   # 窗口能创建：SELFTEST window-ok
+venv-mac/bin/python desktop/main.py --shot       # 截图到 desktop/shot_main.png / shot_lib.png
+venv-mac/bin/python desktop/main.py --playtest   # mpv 播放链路，结果写 desktop/playtest.log
+venv-mac/bin/python desktop/test_mpv.py          # mpv IPC / 字幕属性
+```
+
+### 与 Windows 版的差异
+
+- 播放画面在独立的 mpv 窗口；Qt 播放窗口显示「视频在独立 mpv 窗口播放」的提示，并负责所有控制。
+  点「全屏」会让 mpv 进入全屏，Qt 遥控器自动最小化；退出 mpv 全屏后遥控器自动回来。
+- mpv 的 IPC 从 Windows 命名管道改成 Unix domain socket（`/tmp/magplayer-*.sock`）。
+- 找不到 mpv 时提示 `brew install mpv`；会依次找 `desktop/mpv/mpv`、`/opt/homebrew/bin/mpv`、
+  `/usr/local/bin/mpv`、`/Applications/mpv.app/Contents/MacOS/mpv` 和 `PATH`。
+- 截图用 Qt 自己渲染，不依赖 macOS 屏幕录制权限。
+
+### 已验证
+
+- 主界面、电影库界面、中文字体、图标正常（`--shot`）。
+- 本地视频播放：进度、暂停、seek、字幕字号/位置/延迟都通过 IPC 生效（`test_mpv.py`、播放器实测）。
+- BT：真实磁力（Ubuntu 24.04 ISO）拿到元数据并下载；本地 HTTP 流 `Range` 返回 206，
+  首字节 `CD001`，可跳到 200MB 处读到数据（`test_core.py`）。
+- 边下边播：本地 60 秒 6.7MB 种子、限速 250KB/s，播放 8 秒时下载进度 28%、画面已到 5.4 秒；
+  拖到 38 秒后继续下载并接着播。全屏按钮会让 mpv 全屏并最小化遥控器，退出全屏后自动恢复。
+  详细测试记录见本机 `reports/2026-12-10-2045-mac本机实测.md`（reports/ 按项目惯例不入库）。
+
+### 已知限制
+
+- macOS 版没有做 `.app` 打包（Windows 用 PyInstaller）；目前是脚本 + 虚拟环境运行。
+- 首次运行时 macOS 可能弹「是否允许 python 接受传入网络连接」，允许后 BT 才能被外部 peer 连上。
+- 播放窗口和 mpv 是两个窗口，无法像 Windows 那样把画面嵌进 Qt 界面（mpv 在 macOS 上的限制）。
+
 ## 安卓版
 
 需要 JDK 17、Android SDK（platform 33 + build-tools 34）、Gradle 8.x。
@@ -92,6 +148,10 @@ gradlew assembleRelease
 
 播放器行为（2.5）：
 
+- **杜比 / DTS 真的能出声（档 2）**：包里带了 FFmpeg 音频解码器（`nextlib-media3ext`，对应 media3 1.1.1），
+  AC3 / EAC3 / DTS / TrueHD 这类手机系统没有解码器的音轨，会交给 FFmpeg 用 CPU 解成 PCM 再交给系统音频输出；
+  视频仍然走 MediaCodec 硬解。代价是 APK 多约 5.4MB（arm64 的 libavcodec.so 等）。
+  **许可提醒**：这些 so 是第三方预编译的 FFmpeg（LGPL/GPL 取决于其编译选项），分发时要一并遵守 FFmpeg 的许可。
 - **解不了就退，不整片失败**：先按「有解码器」起播，真解不了音频会自动重建成无声播放并续上进度，
   屏幕上提示「已切换成无声播放」；杜比 / DTS / TrueHD 这类音轨手机没解码器时就靠这条兜底。
   视频编码不支持（HEVC 10bit / AV1）会单独提示，不再笼统报「不支持这种编码」。

@@ -393,8 +393,8 @@ public class PlayerActivity extends AppCompatActivity {
      * withoutAudio=true 时干脆不选音轨（音轨没有解码器时用）。
      */
     private ExoPlayer newPlayer(boolean stream, boolean withoutAudio) {
-        DefaultRenderersFactory rf = new DefaultRenderersFactory(this)
-                .setEnableDecoderFallback(true);
+        // 系统解码器优先，AC3/EAC3/DTS/TrueHD 这类系统没有的，由 FFmpeg 软解兜上（档 2）
+        DefaultRenderersFactory rf = new SoftAudioRenderersFactory(this);
         DefaultTrackSelector ts = new DefaultTrackSelector(this);
         if (withoutAudio) {
             ts.setParameters(ts.buildUponParameters()
@@ -421,6 +421,15 @@ public class PlayerActivity extends AppCompatActivity {
 
     /** 挂监听：解码失败兜底 + 轨道变化时探测音轨能力 + READY 后自动找字幕 */
     private void attachPlayer(ExoPlayer p, boolean stream, boolean direct) {
+        try {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < p.getRendererCount(); i++) {
+                sb.append(p.getRenderer(i).getName());
+                if (i + 1 < p.getRendererCount()) sb.append(", ");
+            }
+            android.util.Log.i("PlayerActivity", "渲染器：" + sb);
+        } catch (Throwable ignored) {
+        }
         p.addListener(new Player.Listener() {
             @Override
             public void onPlayerError(PlaybackException error) {
@@ -583,6 +592,14 @@ public class PlayerActivity extends AppCompatActivity {
     /** 系统 MediaCodec 里有没有能解这种音频的解码器 */
     private static boolean hasDecoderFor(Format f) {
         if (TextUtils.isEmpty(f.sampleMimeType)) return true;
+        // FFmpeg 能解的音轨（杜比/DTS/TrueHD）也算“有解码器”，别再降级成无声
+        try {
+            if (io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegLibrary
+                    .supportsFormat(f.sampleMimeType)) {
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
         try {
             android.media.MediaCodecList list =
                     new android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS);

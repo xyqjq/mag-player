@@ -358,12 +358,26 @@ class Engine:
             ti = h.torrent_file()
             if ti is None:
                 return
-            n = ti.files().num_files()
-            prios = [0] * n
-            if 0 <= idx < n:
-                prios[idx] = 7
-            h.prioritize_files(prios)
+            fs = ti.files()
+            n = fs.num_files()
+            # 注意：不能把播放文件设成 7（最高优先级）。libtorrent 在 piece
+            # priority 7 下会打乱顺序抢块，实测首片要等到快下完才来；单文件
+            # 直接保持默认优先级 + sequential 即可，多文件把别的文件设为 0、
+            # 播放文件保持默认 4，仍然按顺序下。
+            if n > 1:
+                prios = [0] * n
+                if 0 <= idx < n:
+                    prios[idx] = 4
+                h.prioritize_files(prios)
             h.set_sequential_download(True)
+            # 播放起点附近的分片给 deadline，保证第一个数据包尽快到
+            piece_len = ti.piece_length()
+            first = fs.file_offset(idx) // piece_len if 0 <= idx < n else 0
+            for k in range(first, min(first + 8, ti.num_pieces())):
+                try:
+                    h.set_piece_deadline(k, 800 + (k - first) * 200)
+                except Exception:
+                    break
         except Exception:
             pass
 
