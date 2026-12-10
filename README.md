@@ -127,6 +127,8 @@ macOS 打包版的用户数据（播放记录、电影库、站点、封面、�
 - Windows 可运行根目录的 `桌面端自检.bat`：依次跑 `--doctor`、`test_formats.py`、`test_play.py`；
   `--doctor` 会检查 mpv 是否带 H.264/HEVC/AV1/VP9/MPEG-2/VC-1 和 AAC/AC3/EAC3/DTS/TrueHD/FLAC 解码器，
   防止 mpv-lite 缺解码器。
+- `.github/workflows/desktop-smoke.yml` 会在 Windows/Linux/macOS 上跑 `test_formats.py`，
+  覆盖扩展名、MIME、HTTP Range；GitHub 镜像/CI 可直接用，Gitee 仓库需要自建流水线或手动跑 `桌面端自检.bat`。
 
 ### 打包成 .app / DMG
 
