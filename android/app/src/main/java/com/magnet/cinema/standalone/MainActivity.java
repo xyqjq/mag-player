@@ -118,8 +118,13 @@ public class MainActivity extends AppCompatActivity {
         Sync.autoSync(this);
         Updater.autoCheck(this);
 
-        // tracker 订阅：启动时若离上次更新超过 20 小时，后台拉一次（不打扰用户）
+        // tracker 订阅：默认带一个公共列表地址（用户可以改），启动时若离上次更新超过 20 小时，
+        // 后台拉一次（不打扰用户）。磁力里常带的那几个 tracker 多半早死了，订阅能把新列表补上
         android.content.SharedPreferences sp = Sync.prefs(this);
+        if (sp.getString("tracker_subs", "").trim().isEmpty()) {
+            sp.edit().putString("tracker_subs",
+                    "https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt").apply();
+        }
         if (!sp.getString("tracker_subs", "").trim().isEmpty()
                 && System.currentTimeMillis() - sp.getLong("tracker_sub_last", 0) > 20L * 3600 * 1000) {
             new Thread(() -> {

@@ -47,6 +47,7 @@ public class PlayerActivity extends AppCompatActivity {
 
     private ExoPlayer player;
     private PlayerView playerView;
+    private android.widget.TextView waitStatus;
     private TextView subView, toastView, offsetLabel, subInfo, btnSpeed;
     private android.view.View panel;   // 面板是个容器，不是文字
     private android.view.View topBar;
@@ -131,6 +132,7 @@ public class PlayerActivity extends AppCompatActivity {
         }
 
         playerView = findViewById(R.id.player);
+        waitStatus = findViewById(R.id.waitStatus);
         subView = findViewById(R.id.subtitle);
         toastView = findViewById(R.id.toast);
         offsetLabel = findViewById(R.id.offsetLabel);
@@ -182,7 +184,7 @@ public class PlayerActivity extends AppCompatActivity {
                             long dur = player.getDuration();
                             long to = Math.max(0, pos + (forward ? 10000 : -10000));
                             if (dur > 0) to = Math.min(to, dur - 1000);
-                            player.seekTo(to);
+                            seek("双击", to);
                             toast(forward ? "快进 10 秒 → " + clock(to) : "← 快退 10 秒 " + clock(to));
                         } catch (Throwable ignored) {
                         }
@@ -389,11 +391,87 @@ public class PlayerActivity extends AppCompatActivity {
     private void applyResume() {
         if (resumedOnce || pendingResumeMs <= 0 || player == null) return;
         resumedOnce = true;
-        android.util.Log.i("PlayerActivity", "跳回上次位置 " + pendingResumeMs + "ms");
+        Diag.i("Player", "跳回上次位置 " + pendingResumeMs + "ms");
         try {
-            player.seekTo(pendingResumeMs);
+            seek("续播", pendingResumeMs);
             toast("从上次 " + clock(pendingResumeMs) + " 继续播放");
         } catch (Throwable ignored) {
+        }
+    }
+
+    /** 谁在改播放位置：抓当前线程栈顶几层，够看出是 UI 触摸还是播放器内部 */
+    private static String where() {
+        StackTraceElement[] st = Thread.currentThread().getStackTrace();
+        StringBuilder sb = new StringBuilder();
+        int n = 0;
+        for (StackTraceElement e : st) {
+            String c = e.getClassName();
+            if (c.startsWith("dalvik.") || c.startsWith("java.lang.Thread")
+                    || c.startsWith("com.magnet.cinema.standalone.PlayerActivity")
+                    || c.contains("Nest$")) continue;
+            sb.append(c).append('.').append(e.getMethodName()).append(' ');
+            if (++n >= 10) break;
+        }
+        return sb.toString();
+    }
+
+    private long lastHolesMs = 0;
+    private String lastTrackerLogHash = null;
+
+    /** 顺手记一下当前还缺哪些片：拖动卡住时能直接看出是「整段没下」还是「零散空洞」 */
+    private void logHolesSoon() {
+        if (task == null || player == null) return;
+        long now = System.currentTimeMillis();
+        if (now - lastHolesMs < 3000) return;
+        lastHolesMs = now;
+        try {
+            if (needStream(idx)) {
+                Engine.get(this).logHoles(task, idx);
+                if (task.hash != null && task.hash.equals(lastTrackerLogHash)) {
+                    // 同一个任务只打一次 tracker 状态，免得日志刷满
+                } else {
+                    lastTrackerLogHash = task.hash;
+                    Engine.get(this).logTrackers(task);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 所有跳转都从这里走一遍，出问题能看出是谁在跳 */
+    private void seek(String why, long ms) {
+        if (player == null) return;
+        Diag.i("Player", "seek(" + why + ") -> " + ms);
+        try {
+            player.seekTo(ms);
+        } catch (Throwable e) {
+            Diag.i("Player", "seek(" + why + ") 失败：" + e);
+        }
+    }
+
+    private String stateName(int st) {
+        switch (st) {
+            case Player.STATE_IDLE: return "IDLE";
+            case Player.STATE_BUFFERING: return "BUFFERING";
+            case Player.STATE_READY: return "READY";
+            case Player.STATE_ENDED: return "ENDED";
+            default: return String.valueOf(st);
+        }
+    }
+
+    private long posSafe() {
+        try {
+            return player == null ? -1 : player.getCurrentPosition();
+        } catch (Throwable e) {
+            return -1;
+        }
+    }
+
+    private long durSafe() {
+        try {
+            return player == null ? -1 : player.getDuration();
+        } catch (Throwable e) {
+            return -1;
         }
     }
 
@@ -536,6 +614,17 @@ public class PlayerActivity extends AppCompatActivity {
     /** 挂监听：解码失败兜底 + 轨道变化时探测音轨能力 + READY 后自动找字幕 */
     private void attachPlayer(ExoPlayer p, boolean stream, boolean direct) {
         playbackStartAt = System.currentTimeMillis();
+        // media3 会在内部悄悄重试加载错误，不走 onPlayerError；这里记下来，才看得出“位置跳回 0”是谁引起的
+        p.addAnalyticsListener(new androidx.media3.exoplayer.analytics.AnalyticsListener() {
+            @Override
+            public void onLoadError(androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime t,
+                                    androidx.media3.exoplayer.source.LoadEventInfo info,
+                                    androidx.media3.exoplayer.source.MediaLoadData data,
+                                    java.io.IOException e, boolean cancelled) {
+                Diag.i("Player", "内部加载错误 cancelled=" + cancelled + " pos=" + t.currentPlaybackPositionMs
+                        + " bytes=" + info.dataSpec.position + " err=" + e);
+            }
+        });
         try {
             StringBuilder sb = new StringBuilder();
             for (int i = 0; i < p.getRendererCount(); i++) {
@@ -548,11 +637,16 @@ public class PlayerActivity extends AppCompatActivity {
         p.addListener(new Player.Listener() {
             @Override
             public void onPlayerError(PlaybackException error) {
+                Diag.i("Player", "出错 code=" + error.errorCode + " pos=" + posSafe()
+                        + " retries=" + retries + " " + error.getMessage());
                 handlePlaybackError(error, stream);
             }
 
             @Override
             public void onPlaybackStateChanged(int state) {
+                Diag.i("Player", "状态=" + stateName(state) + " pos=" + posSafe()
+                        + " dur=" + durSafe() + " stream=" + stream);
+                if (state == Player.STATE_READY) logHolesSoon();
                 if (state == Player.STATE_ENDED) {
                     onPlaybackEnded();
                 } else if (state == Player.STATE_READY) {
@@ -563,6 +657,28 @@ public class PlayerActivity extends AppCompatActivity {
                         else autoFindSubtitle();
                     }
                 }
+            }
+
+            // TODO(边下边播卡住，待修)：缺片时 ExoPlayer 会自己报一次 reason=SEEK 的
+            //  newPos.positionMs=0（日志里没有我们发起的 seek，AnalyticsListener.onLoadError 也不触发），
+            //  然后从 00:00 重新播。表现为「拖到某个位置后画面跳回开头」。
+            //  待办：区分「用户拖动」和「播放器重置」——用户没碰进度条时，若发现位置被重置成 0
+            //  且原来位置 >10s，就 seek 回 lastGoodPos，并用 waitStatus 说明正在等这一段。
+            //  注意：空洞补上之前会反复跳，需要配合「没有可用来源」提示一起看。
+            @Override
+            public void onPositionDiscontinuity(Player.PositionInfo oldPos,
+                                                Player.PositionInfo newPos, int reason) {
+                if (reason == Player.DISCONTINUITY_REASON_SEEK && Diag.enabled()) {
+                    Diag.i("Player", "跳转栈 " + where());
+                }
+                Diag.i("Player", "跳转 reason=" + reason + " " + oldPos.positionMs
+                        + " -> " + newPos.positionMs);
+                logHolesSoon();
+                if (reason != Player.DISCONTINUITY_REASON_SEEK) return;
+                seekAtMs = System.currentTimeMillis();
+                seekToMs = Math.max(0, newPos.positionMs);
+                seekHinted = false;
+                lastDataHint = 0;
             }
 
             @Override
@@ -630,6 +746,7 @@ public class PlayerActivity extends AppCompatActivity {
         } catch (Throwable ignored) {
         }
         final long resumeAt = Math.max(0, pos - 1000);
+        Diag.i("Player", "数据没到，第 " + retries + " 次续播 pos=" + pos + " resumeAt=" + resumeAt);
         toast("数据还没下到，" + 3 + " 秒后自动续播（第 " + retries + " 次）");
         File f = Engine.get(this).localFile(task, idx);
         if (f == null) return;
@@ -638,7 +755,7 @@ public class PlayerActivity extends AppCompatActivity {
             if (player == null) return;
             player.setMediaItem(MediaItem.fromUri(mediaUri(stream)));
             player.prepare();
-            player.seekTo(resumeAt);
+            seek("重连续播", resumeAt);
             player.play();
         }, 3000);
     }
@@ -781,11 +898,11 @@ public class PlayerActivity extends AppCompatActivity {
                     ? MediaItem.fromUri(Uri.fromFile(directFile))
                     : MediaItem.fromUri(mediaUri(stream)));
             player.prepare();
-            player.seekTo(pos);
+            seek("音轨降级", pos);
             player.setPlayWhenReady(true);   // 降级后直接接着放，别卡在暂停
         } catch (Throwable ignored) {
         }
-        android.util.Log.i("PlayerActivity", "音轨降级为无声播放：" + why);
+        Diag.i("Player", "音轨降级为无声播放：" + why);
         ((TextView) findViewById(R.id.btnAudio)).setText("音轨 无声");
         toast(why + "，已切换成无声播放（杜比/DTS 需要手机或功放支持）");
     }
@@ -910,6 +1027,32 @@ public class PlayerActivity extends AppCompatActivity {
 
     /** 播了几秒还是没有视频输出：多半是编码/容器解不开，给一句明白话，别黑屏干等 */
     private long lastDataHint = 0;
+    // 用户刚拖动过进度条：目标位置要是还没下到，立刻说一句“正在下这一段”，
+    // 否则播放器一声不响地等片，看着就像拖完卡死了
+    private long seekAtMs = 0;
+    private long seekToMs = 0;
+    private boolean seekHinted = false;
+
+    /** 持续显示在播放器上的等待状态：没有来源时说清楚，不让用户以为卡死 */
+    private void updateWaitStatus(long pos) {
+        if (waitStatus == null || task == null) return;
+        Engine.Snap sn = Engine.get(this).snapOf(task);
+        String msg;
+        if (sn != null && sn.peers == 0 && sn.dl < 4 * 1024) {
+            msg = "这一段（" + clock(pos) + "）暂时没有可用来源，下载器仍在寻找，请稍候或换个时间点";
+        } else if (sn != null) {
+            msg = "这一段还没下完，正在补 · " + (sn.dl / 1024) + "KB/s · " + sn.peers + " 个源";
+        } else {
+            msg = "这一段还没下完，正在补";
+        }
+        waitStatus.setText(msg);
+        waitStatus.setVisibility(android.view.View.VISIBLE);
+        Diag.i("Player", "等待状态显示 pos=" + pos + " msg=" + msg);
+    }
+
+    private void clearWaitStatus() {
+        if (waitStatus != null) waitStatus.setVisibility(android.view.View.GONE);
+    }
 
     /** 边下边播时卡在“等数据”，给个明确提示，别让用户以为是卡死 */
     private void maybeDataHint() {
@@ -941,10 +1084,33 @@ public class PlayerActivity extends AppCompatActivity {
         }
         boolean waiting = st == Player.STATE_BUFFERING && player.getPlayWhenReady()
                 && pos > 1000 && pos < dur - 2000;
-        if (!waiting) return;
-        if (now - lastDataHint < 15000) return;
+        if (!waiting) {
+            clearWaitStatus();
+            return;
+        }
+        updateWaitStatus(pos);
+        // 刚拖过进度条：优先说清“在给这一段时间补数据”，比泛泛的“等数据”有用
+        boolean justSeeked = seekAtMs > 0 && !seekHinted && now - seekAtMs < 6000;
+        if (justSeeked && now - seekAtMs < 1200) return;
+        if (!justSeeked && now - lastDataHint < 15000) return;
+        if (justSeeked) seekHinted = true;
         lastDataHint = now;
-        toast("正在等后面的数据，下载中…");
+        String tail = "";
+        boolean lonely = false;
+        if (task != null) {
+            Engine.Snap sn = Engine.get(this).snapOf(task);
+            if (sn != null) {
+                tail = " · " + (sn.dl / 1024) + "KB/s · " + sn.peers + " 个源";
+                // 一个对端都没有时，所谓“正在下载”其实是干等，直说比让用户看着转圈好
+                lonely = sn.peers == 0 && sn.dl < 4 * 1024;
+            }
+        }
+        // 持续状态由 waitStatus 横幅负责，这里不再重复弹 toast
+        if (!lonely) {
+            toast(justSeeked
+                    ? "正跳到 " + clock(pos) + "，这一段还没下完，正在补" + tail
+                    : "这一段还没下完，正在补" + tail);
+        }
     }
 
     private final Runnable boostSpeed = new Runnable() {

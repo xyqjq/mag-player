@@ -18,6 +18,10 @@ import java.util.Locale;
 public final class StreamServer {
 
     private static final String TAG = "StreamServer";
+    /** 读指针往后多少字节算「最急」：约 16MB，够 ExoPlayer 缓冲 60 秒以上 */
+    private static final long PRIORITY_AHEAD = 16L << 20;
+    /** 等一个缺失分片的最长时间：超时就断开/返回 503，让播放器带着位置重新请求，而不是无限挂着 */
+    private static final long HOLE_WAIT_MS = 8000;
     private static StreamServer inst;
 
     private final Engine engine;
@@ -145,6 +149,20 @@ public final class StreamServer {
                 writeSimple(s, "416 Range Not Satisfiable");
                 return;
             }
+            // 请求的第一片还没下到：先等一小会儿，等不到就回 503，别把连接挂成黑屏干等
+            if (!"HEAD".equals(method) && !engine.haveAt(t, idx, start)) {
+                long waitStart = System.currentTimeMillis();
+                while (!engine.haveAt(t, idx, start)) {
+                    engine.prioritizeRead(t, idx, start, PRIORITY_AHEAD);
+                    if (System.currentTimeMillis() - waitStart > HOLE_WAIT_MS) {
+                        Diag.i(TAG, "起始位置仍缺片，回 503 让播放器重试 pos=" + start);
+                        writeStatus(s, "503 Service Unavailable", "Retry-After: 3\r\n");
+                        return;
+                    }
+                    if (peerGone(s)) return;
+                    Thread.sleep(120);
+                }
+            }
             OutputStream out = s.getOutputStream();
             StringBuilder resp = new StringBuilder();
             resp.append(partial ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n");
@@ -160,7 +178,8 @@ public final class StreamServer {
                 s.close();
                 return;
             }
-            serve(t, idx, f, start, end, out);
+            Diag.i(TAG, "播放器请求 idx=" + idx + " range=" + range + " start=" + start + " end=" + end);
+            serve(s, t, idx, f, start, end, out);
         } catch (Throwable e) {
             Log.d(TAG, "conn end " + e);
         } finally {
@@ -171,21 +190,39 @@ public final class StreamServer {
         }
     }
 
-    private void serve(Task t, int idx, File f, long start, long end, OutputStream out) {
+    private void serve(Socket s, Task t, int idx, File f, long start, long end, OutputStream out) {
         byte[] buf = new byte[256 * 1024];
         long pos = start;
         long lastMove = System.currentTimeMillis();
+        long lastGoneCheck = 0;
+        long firstBlockMs = 0;
+        long openedMs = System.currentTimeMillis();
         try (RandomAccessFile raf = new RandomAccessFile(f, "r")) {
             while (pos <= end) {
+                // 读指针就是播放器最急的位置：让下载器跟着它走，起播（时长还没解析出来）和拖进度条都靠这个
+                engine.prioritizeRead(t, idx, pos, PRIORITY_AHEAD);
                 if (!engine.haveAt(t, idx, pos)) {
+                    // 播放器拖进度条/退出时会直接丢掉这条连接。不察觉的话这个线程会一直停在旧位置，
+                    // 把「旧读指针」当播放位置继续上报，刚拖过去的新位置又被打回低优先级。
+                    long nowGone = System.currentTimeMillis();
+                    if (nowGone - lastGoneCheck > 700) {
+                        lastGoneCheck = nowGone;
+                        if (peerGone(s)) {
+                            Diag.i(TAG, "播放器已断开，停止等片 pos=" + pos);
+                            return;
+                        }
+                    }
                     // 还没下载到这一片：等它一会儿
                     long waited = System.currentTimeMillis() - lastMove;
                     if (waited > 5000 && System.currentTimeMillis() - lastWaitLog > 5000) {
                         lastWaitLog = System.currentTimeMillis();
-                        Log.i(TAG, "等待分片 pos=" + pos + " 已等 " + (waited / 1000) + "s "
+                        Diag.i(TAG, "等待分片 pos=" + pos + " 已等 " + (waited / 1000) + "s "
                                 + engine.pieceState(t, idx, pos));
                     }
-                    if (System.currentTimeMillis() - lastMove > 180000) return;
+                    if (System.currentTimeMillis() - lastMove > HOLE_WAIT_MS) {
+                        Diag.i(TAG, "中途缺片超过 " + HOLE_WAIT_MS / 1000 + "s，断开让播放器续播 pos=" + pos);
+                        return;
+                    }
                     try {
                         Thread.sleep(120);
                     } catch (InterruptedException ie) {
@@ -205,6 +242,10 @@ public final class StreamServer {
                     }
                     continue;
                 }
+                if (firstBlockMs == 0) {
+                    firstBlockMs = System.currentTimeMillis() - openedMs;
+                    Diag.i(TAG, "首块送出 等了 " + firstBlockMs + "ms pos=" + pos);
+                }
                 out.write(buf, 0, read);
                 out.flush();
                 pos += read;
@@ -212,6 +253,31 @@ public final class StreamServer {
             }
         } catch (Throwable e) {
             Log.d(TAG, "serve end " + e);
+        }
+    }
+
+    /** 客户端是否已经把连接关掉了：用 1ms 超时探一次，读到 EOF 就是断了。 */
+    private static boolean peerGone(Socket s) {
+        if (s == null || s.isClosed()) return true;
+        try {
+            s.setSoTimeout(1);
+            int r = s.getInputStream().read();
+            s.setSoTimeout(30000);
+            return r < 0;
+        } catch (java.net.SocketTimeoutException te) {
+            return false;
+        } catch (Throwable e) {
+            return true;
+        }
+    }
+
+    private void writeStatus(Socket s, String status, String extraHeaders) {
+        try {
+            String r = "HTTP/1.1 " + status + "\r\n" + extraHeaders
+                    + "Content-Length: 0\r\nConnection: close\r\n\r\n";
+            s.getOutputStream().write(r.getBytes("UTF-8"));
+            s.getOutputStream().flush();
+        } catch (Throwable ignored) {
         }
     }
 

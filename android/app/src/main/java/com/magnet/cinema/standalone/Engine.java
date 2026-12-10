@@ -10,8 +10,10 @@ import com.frostwire.jlibtorrent.FileStorage;
 import com.frostwire.jlibtorrent.Priority;
 import com.frostwire.jlibtorrent.SessionManager;
 import com.frostwire.jlibtorrent.Sha1Hash;
+import com.frostwire.jlibtorrent.TorrentFlags;
 import com.frostwire.jlibtorrent.TorrentHandle;
 import com.frostwire.jlibtorrent.TorrentInfo;
+import com.frostwire.jlibtorrent.TorrentStatus;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -76,6 +78,16 @@ public final class Engine {
     private volatile int lastWinStart = -1;
     private volatile int lastWinEnd = -1;
     private volatile boolean pausedAll = false;
+    // 播放器真正读到哪一片（StreamServer 上报）：起播解析索引时还没有时长，只能靠读指针定优先级
+    private volatile String readWinKey = null;
+    private volatile int readWinP0 = -1;
+    private volatile int readWinP1 = -1;
+    private volatile long readPriLastMs = 0;
+    private volatile long lastReadSetMs = 0;
+    private volatile long lastPrioSetMs = 0;
+    private volatile int readCut = -1;
+    private volatile int readWinLast = -1;
+    private volatile long lastPriLogMs = 0;
 
     private SessionManager sm;
     private Thread worker;
@@ -163,7 +175,53 @@ public final class Engine {
             "udp://opentracker.i2p.rocks:6969/announce",
             "https://tracker.gbitt.info:443/announce",
             "udp://tracker.torrent.eu.org:451/announce",
+            "udp://open.stealth.si:80/announce",
+            "udp://tracker.moeking.me:6969/announce",
+            "udp://explodie.org:6969/announce",
+            "udp://tracker1.bt.moack.co.kr:80/announce",
+            "udp://tracker2.dler.org:80/announce",
+            "udp://tracker3.itzmx.com:6969/announce",
+            "udp://tracker4.fossd.net:6969/announce",
+            "udp://open.demonii.com:1337/announce",
+            "udp://tracker.tiny-vps.com:6969/announce",
+            "udp://tracker.bittor.pw:1337/announce",
+            "udp://tracker.theoks.net:6969/announce",
+            "https://tracker.tamersunion.org:443/announce",
     };
+
+    /** 看看 tracker 到底通不通：不通的话对端就只能靠 DHT 慢慢找 */
+    public void logTrackers(Task t) {
+        if (t == null || TextUtils.isEmpty(t.hash)) return;
+        jobs.offer(() -> {
+            try {
+                TorrentHandle th = sm == null ? null : sm.find(new Sha1Hash(t.hash));
+                if (th == null || !th.isValid()) return;
+                StringBuilder sb = new StringBuilder();
+                int ok = 0, bad = 0;
+                for (com.frostwire.jlibtorrent.AnnounceEntry e : th.trackers()) {
+                    boolean v = e.isVerified();
+                    if (v) ok++; else bad++;
+                    if (sb.length() < 600) {
+                        sb.append(v ? "+" : "-").append(e.url())
+                          .append("[做种").append(e.scrapeComplete())
+                          .append("/下载").append(e.scrapeIncomplete()).append("] ");
+                    }
+                }
+                Diag.i(TAG, "tracker 共 " + (ok + bad) + "：" + ok + " 通 / " + bad + " 未通 " + sb);
+                // 连上的人太少时，重新去 announce 一次，把 tracker 手里最新的对端要回来
+                try {
+                    com.frostwire.jlibtorrent.TorrentStatus st = th.status();
+                    if (st.numPeers() < 8) {
+                        th.forceReannounce();
+                        Diag.i(TAG, "对端只有 " + st.numPeers() + " 个，已强制重新 announce");
+                    }
+                } catch (Throwable ignored) {
+                }
+            } catch (Throwable e) {
+                Diag.i(TAG, "tracker 状态读不到：" + e);
+            }
+        });
+    }
 
     /** 用户自己填的 tracker（设置里每行一个），和内置的合在一起用 */
     public static java.util.List<String> customTrackers(Context c) {
@@ -213,6 +271,27 @@ public final class Engine {
             sb.append(sb.indexOf("?") >= 0 ? "&" : "?").append("tr=").append(enc);
         }
         return sb.toString();
+    }
+
+    /** 把内置 + 自定义 tracker 补进所有已有任务：老任务也能借上新加的公共 tracker */
+    public void applyTrackersToAll() {
+        jobs.offer(() -> {
+            int n = 0;
+            for (Task t : tasks) {
+                try {
+                    com.frostwire.jlibtorrent.TorrentHandle th =
+                            sm == null || TextUtils.isEmpty(t.hash) ? null : sm.find(new Sha1Hash(t.hash));
+                    if (th == null) continue;
+                    for (String tr : allTrackers(app)) {
+                        th.addTracker(new com.frostwire.jlibtorrent.AnnounceEntry(tr));
+                        n++;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            final int cnt = n;
+            ui.post(() -> Diag.i("Engine", "已给现有任务补 " + cnt + " 个公共 tracker"));
+        });
     }
 
     /** 把自定义 tracker 加进所有已有任务（设置页保存后调用） */
@@ -348,6 +427,9 @@ public final class Engine {
             synchronized (tasks) {
                 for (Task t : tasks) attach(t);
             }
+            // 会话起来后把所有 tracker（内置 + 自定义 + 订阅）补进已有任务：
+            // 老任务多半只带了加任务时的几个 tracker，补上以后能多找到些做种的人
+            applyTrackersToAll();
         } catch (Throwable e) {
             Log.e(TAG, "会话启动失败", e);
         }
@@ -744,10 +826,13 @@ public final class Engine {
      */
     private void enableSequential(TorrentHandle th, String key) {
         try {
-            java.lang.reflect.Method m = TorrentHandle.class.getMethod("setSequentialDownload", boolean.class);
-            m.invoke(th, true);
+            // jlibtorrent 只有 setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)，没有 setSequentialDownload；
+            // 顺序下载是「播放位置之前设 0 + 之后设 7」能立刻生效的前提（否则优先级只决定要不要，不决定顺序）。
+            if (!th.hasFlag(TorrentFlags.SEQUENTIAL_DOWNLOAD)) {
+                th.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD);
+            }
         } catch (Throwable e) {
-            Log.i(TAG, "jar 无 setSequentialDownload，改用分片 deadline 做窗口优先");
+            Log.i(TAG, "顺序下载开关不可用，改用分片 deadline 做窗口优先：" + e);
         } finally {
             // 不管成没成，只尝试一次，别每秒都碰
             if (key != null) seqApplied.add(key);
@@ -802,6 +887,158 @@ public final class Engine {
                 }
             } catch (Throwable e) {
                 Log.d(TAG, "窗口优先下载不可用：" + e);
+            }
+        });
+    }
+
+    /**
+     * 按「流服务正在往播放器送哪一段」定优先级。播放器一上来只读几十字节 ftyp、再跳到末尾读
+     * moov，这段时间 getDuration() 还是 0，focusPlaybackWindow 完全用不上；如果下载器此刻按
+     * 自己的顺序下别处，播放器就卡在一个还没到的分片上黑屏/卡进度条。
+     * 由 StreamServer 每读一块/每次等片时上报读指针，这里把紧接着的一段设为最紧急。
+     *
+     * @param pos       该文件内的读位置（字节）
+     * @param aheadBytes 往后优先多少字节（一般十来 MB 足够，ExoPlayer 缓冲 60s）
+     */
+    /** 把该文件还没下到的分片按「段」记一行日志：拖动卡在哪儿、头是不是齐的都看得见 */
+    public void logHoles(Task t, int idx) {
+        if (t == null || TextUtils.isEmpty(t.hash) || sm == null) return;
+        jobs.offer(() -> {
+            try {
+                TorrentHandle th = sm.find(new Sha1Hash(t.hash));
+                if (th == null || !th.isValid()) return;
+                TorrentInfo ti = th.torrentFile();
+                if (ti == null) return;
+                FileStorage fs = ti.files();
+                if (idx < 0 || idx >= fs.numFiles()) return;
+                int pieceLen = fs.pieceLength();
+                int nPieces = fs.numPieces();
+                long fileOff = fs.fileOffset(idx);
+                long fileSize = fs.fileSize(idx);
+                if (pieceLen <= 0 || fileSize <= 0) return;
+                int pFirst = (int) Math.max(0, fileOff / pieceLen);
+                int pLast = (int) Math.min(nPieces - 1, (fileOff + fileSize - 1) / pieceLen);
+                StringBuilder sb = new StringBuilder();
+                int holes = 0, runStart = -1;
+                for (int p = pFirst; p <= pLast; p++) {
+                    boolean have = th.havePiece(p);
+                    if (!have) {
+                        if (runStart < 0) runStart = p;
+                        holes++;
+                    } else if (runStart >= 0) {
+                        sb.append(runStart).append('-').append(p - 1).append(' ');
+                        runStart = -1;
+                    }
+                }
+                if (runStart >= 0) sb.append(runStart).append('-').append(pLast).append(' ');
+                long bytes = holes * (long) pieceLen;
+                Diag.i(TAG, "缺片 " + holes + " 片 / " + (pLast - pFirst + 1)
+                        + " 共约 " + (bytes / 1048576) + "MB：" + sb);
+            } catch (Throwable e) {
+                Diag.i(TAG, "缺片统计失败：" + e);
+            }
+        });
+    }
+
+    public void prioritizeRead(Task t, int idx, long pos, long aheadBytes) {
+        if (t == null || TextUtils.isEmpty(t.hash) || sm == null) return;
+        long now = System.currentTimeMillis();
+        if (now - readPriLastMs < 600) return;   // 每个分片 8 次调用都来一遍会淹了 jobs 队列
+        readPriLastMs = now;
+        final String key = keyOf(t) + "#" + idx;
+        final long ahead = Math.max(2L << 20, aheadBytes);
+        jobs.offer(() -> {
+            try {
+                TorrentHandle th = sm.find(new Sha1Hash(t.hash));
+                if (th == null || !th.isValid()) return;
+                TorrentInfo ti = th.torrentFile();
+                if (ti == null) return;
+                FileStorage fs = ti.files();
+                if (idx < 0 || idx >= fs.numFiles()) return;
+                int pieceLen = fs.pieceLength();
+                int nPieces = fs.numPieces();
+                if (pieceLen <= 0 || nPieces <= 0) return;
+                long fileOff = fs.fileOffset(idx);
+                long fileSize = fs.fileSize(idx);
+                if (fileSize <= 0) return;
+                long at = Math.max(0, Math.min(fileSize - 1, pos));
+                int p0 = (int) Math.max(0, (fileOff + at) / pieceLen);
+                int p1 = (int) Math.min(nPieces - 1, (fileOff + at + ahead) / pieceLen);
+                if (key.equals(readWinKey) && p0 == readWinP0 && p1 == readWinP1) {
+                    // 窗口没变就隔几秒重设一次，防止被别的窗口（索引优先/预取窗口）撤掉
+                    if (now - lastReadSetMs < 3000) return;
+                }
+                int oldP0 = readWinP0, oldP1 = readWinP1;
+                readWinKey = key;
+                readWinP0 = p0;
+                readWinP1 = p1;
+                lastReadSetMs = now;
+                if (oldP0 >= 0 && oldP1 >= oldP0) {
+                    for (int q = oldP0; q <= oldP1; q++) {
+                        if ((q < p0 || q > p1) && q >= 0 && q < nPieces) {
+                            try { th.resetPieceDeadline(q); } catch (Throwable ignored) {}
+                        }
+                    }
+                }
+                // 只靠 deadline 不够：实测顺序推进只有 60KB/s，带宽被撒在几十个分片上。
+                // 打开顺序下载，再把「播放位置之前」的分片设成不要、之后的设成要，
+                // 顺序游标就会从播放位置往后下——拖到哪儿就从哪儿开始。
+                try {
+                    if (!th.hasFlag(TorrentFlags.SEQUENTIAL_DOWNLOAD)) {
+                        th.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD);
+                    }
+                } catch (Throwable ignored) {}
+                int pFirst = (int) Math.max(0, fileOff / pieceLen);
+                int pLast = (int) Math.min(nPieces - 1, (fileOff + fileSize - 1) / pieceLen);
+                int cut = Math.max(pFirst, p0 - 1);
+                // 只要播放窗口这一段：别处一律「不要」。实测只设 deadline / 只把前面设 0，
+                // 分片选择器照样去抓几百片以外的「稀有片」，读指针这点永远轮不上；
+                // 把想要的集合收到窗口内，它就没得挑，顺序下载再保证窗口内按序到达。
+                int winLast = Math.min(pLast, p1 + 8);
+                // 窗口内已经全部下好（快下完、或者用户按了暂停）：把 wanted 放到整段文件，
+                // 让下载器从播放位置往后顺延，别让「只看窗口」把后台下载掐死
+                try {
+                    boolean winDone = true;
+                    for (int q = p0; q <= p1 && q <= pLast; q++) {
+                        if (!th.havePiece(q)) {
+                            winDone = false;
+                            break;
+                        }
+                    }
+                    if (winDone) winLast = pLast;
+                } catch (Throwable ignored) {
+                }
+                boolean cutChanged = cut != readCut || winLast != readWinLast;
+                readCut = cut;
+                readWinLast = winLast;
+                if (cutChanged || now - lastPrioSetMs > 3000) {
+                    lastPrioSetMs = now;
+                    Priority[] pps = new Priority[nPieces];
+                    for (int q = 0; q < nPieces; q++) {
+                        pps[q] = (q >= cut && q <= winLast) ? Priority.SEVEN : Priority.IGNORE;
+                    }
+                    th.prioritizePieces(pps);
+                    if (System.currentTimeMillis() - lastPriLogMs > 10000) {
+                        lastPriLogMs = System.currentTimeMillis();
+                        Priority got = Priority.IGNORE;
+                        try { got = th.piecePriorities()[p0]; } catch (Throwable ignored) {}
+                        TorrentStatus st = null;
+                        try { st = th.status(); } catch (Throwable ignored) {}
+                        Diag.i(TAG, "读指针优先 顺序=" + th.hasFlag(TorrentFlags.SEQUENTIAL_DOWNLOAD)
+                                + " cut=" + cut + " p0=" + p0 + " p1=" + p1
+                                + " 该片优先级=" + got + " 已下=" + th.havePiece(p0)
+                                + " 有该片peer=" + (th.pieceAvailability()[p0])
+                                + (st == null ? "" : " peers=" + st.numPeers() + "/" + st.numSeeds()
+                                + " dl=" + st.downloadRate() + " st=" + st.state()));
+                    }
+                }
+                int d = 0;
+                for (int p = p0; p <= p1; p++) {
+                    th.setPieceDeadline(p, d);
+                    d += 10;
+                }
+            } catch (Throwable e) {
+                Diag.i(TAG, "读指针优先下载不可用：" + e);
             }
         });
     }
@@ -1097,7 +1334,21 @@ public final class Engine {
                 if (th == null || !th.isValid()) return;
                 th.clearPieceDeadlines();
                 applySavedPriorities(t, th);
-                Log.i(TAG, "退出播放：撤销播放窗口 deadline，恢复默认调度");
+                // 播放窗口会把播放位置之前的分片设成“不下载”，人走了就该放手：
+                // 把所有分片恢复成普通优先级，后台继续按顺序把整包补齐
+                try {
+                    int n = th.torrentFile() != null ? th.torrentFile().numPieces() : 0;
+                    if (n > 0) {
+                        Priority[] all = new Priority[n];
+                        for (int i = 0; i < n; i++) all[i] = Priority.SEVEN;
+                        th.prioritizePieces(all);
+                    }
+                } catch (Throwable ignored) {
+                }
+                readCut = -1;
+                readWinLast = -1;
+                lastPrioSetMs = 0;
+                Diag.i(TAG, "退出播放：撤销播放窗口，整包继续下载");
             } catch (Throwable e) {
                 Log.d(TAG, "撤销 deadline 失败：" + e);
             }
@@ -1243,7 +1494,31 @@ public final class Engine {
             int pl = ti.pieceLength();
             int p = (int) ((off + filePos) / pl);
             boolean have = p >= 0 && p < ti.numPieces() && th.havePiece(p);
-            return "p=" + p + " have=" + have + " pieceLen=" + pl + " fileOff=" + off;
+            String extra = "";
+            try {
+                com.frostwire.jlibtorrent.TorrentStatus st = th.status();
+                if (st != null) {
+                    extra = " peers=" + st.numPeers() + " dl=" + st.downloadRate() + " st=" + st.state();
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                int[] av = th.pieceAvailability();
+                if (av != null && p >= 0 && p < av.length) extra += " avail=" + av[p];
+            } catch (Throwable ignored) {
+            }
+            try {
+                java.util.List<com.frostwire.jlibtorrent.PartialPieceInfo> q = th.getDownloadQueue();
+                if (q != null) {
+                    StringBuilder sb = new StringBuilder(" q=");
+                    int n = Math.min(6, q.size());
+                    for (int i = 0; i < n; i++) sb.append(i == 0 ? "" : ",").append(q.get(i).pieceIndex());
+                    extra += sb + "/" + q.size();
+                }
+            } catch (Throwable ignored) {
+            }
+            extra += " win=" + readWinP0 + "-" + readWinP1;
+            return "p=" + p + " have=" + have + " pieceLen=" + pl + " fileOff=" + off + extra;
         } catch (Throwable e) {
             return "err:" + e;
         }

@@ -62,7 +62,7 @@ public class SettingsActivity extends AppCompatActivity {
                 int added = Engine.refreshTrackersFromSubs(this, true);
                 runOnUiThread(() -> {
                     inTrackers.setText(android.text.TextUtils.join("\n", Engine.customTrackers(this)));
-                    Engine.get(this).applyCustomTrackersToAll();
+                    Engine.get(this).applyTrackersToAll();
                     Toast.makeText(this, added > 0 ? "订阅更新完成，新增 " + added + " 个 tracker"
                             : "没拉到新 tracker（检查地址或网络）", Toast.LENGTH_LONG).show();
                 });
@@ -73,7 +73,7 @@ public class SettingsActivity extends AppCompatActivity {
             Sync.prefs(this).edit()
                     .putString("bt_trackers", inTrackers.getText().toString().trim()).apply();
             int n = Engine.customTrackers(this).size();
-            Engine.get(this).applyCustomTrackersToAll();
+            Engine.get(this).applyTrackersToAll();
             Toast.makeText(this, n == 0 ? "已清空 tracker，新任务用内置列表"
                     : "已保存 " + n + " 个 tracker，正在补到已有任务", Toast.LENGTH_SHORT).show();
         });
@@ -215,7 +215,7 @@ public class SettingsActivity extends AppCompatActivity {
         // 密码单独走加密存储，不再明文写进偏好文件
         Sync.setPassword(this, inPass.getText().toString());
         Engine.get(this).reloadNetwork();
-        Engine.get(this).applyCustomTrackersToAll();
+        Engine.get(this).applyTrackersToAll();
         Toast.makeText(this, "已保存", Toast.LENGTH_SHORT).show();
     }
 
