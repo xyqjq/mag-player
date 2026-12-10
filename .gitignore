@@ -50,3 +50,5 @@ venv-mac/
 build/
 desktop/_test_clip.mp4
 desktop/_test.srt
+# libvlc 88MB，用 scripts/fetch_libvlc.sh 拉，不进仓库
+android/app/libs/libvlc-all-*.aar

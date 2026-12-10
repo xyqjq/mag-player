@@ -28,3 +28,12 @@
 | jlibtorrent 1.2.0.18（libtorrent-rasterbar + Boost） | BSD-3-Clause |
 | libvpx（FFmpeg 内静态链接） | BSD-3-Clause |
 | mbedTLS（FFmpeg 内静态链接） | Apache-2.0 |
+
+## libvlc（org.videolan.android:libvlc-all 3.7.8）
+
+- 位置：`android/app/libs/libvlc-all-3.7.8.aar`（原版 AAR 声明 minCompileSdk=36，本工程 compileSdk 33，
+  故移除 `META-INF/com/android/build/gradle/aar-metadata.properties` 后内置）。
+- 许可：**LGPLv2.1 or later**（libvlc / VLC for Android 的 libvlc 部分）。
+- 源码：<https://code.videolan.org/videolan/vlc-android>、<https://code.videolan.org/videolan/vlc>
+- 使用方式：动态链接、未修改其代码；仅作为内置播放器的「兼容模式」兜底。
+- 注意：其内置的 FFmpeg 部分配置以 VLC 官方为准，分发时需一并遵守 LGPL 条款（提供源码地址、允许替换）。

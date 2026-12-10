@@ -222,6 +222,8 @@ macOS 专用逻辑都按 `sys.platform == "darwin"` 分支，Windows 走原路�
 cd android
 # 签名配置：把 keystore.properties.example 复制为 keystore.properties 并填真实口令
 # 不建这个文件也能构建，只是产出未签名 apk
+# 兼容模式要的 libvlc AAR（88MB）没进仓库，先拉一次：
+bash scripts/fetch_libvlc.sh
 gradlew assembleRelease
 ```
 
@@ -245,6 +247,9 @@ gradlew assembleRelease
   起播几秒后既没画面也没报错的（老式编码/坏文件）提示「这个视频本机解不开，建议用桌面版播放」。
 - **接着上次看**：本地文件（按路径）和种子里的每一集（按 infohash+第几集）各记各的进度，
   退出或切后台时存一次；下次打开，播到 8 秒以上、离结尾还有 15 秒以上就自动跳回去，提示「从上次 mm:ss 继续播放」。
+- **兼容模式兜底**：内置播放器（ExoPlayer）打不开的容器/编码——WMV/ASF、RMVB、VC-1、以及 HEVC 10bit 之外的老格式——
+  会弹窗问「换成兼容模式试试？」，点一下就切到 libvlc 播放：画面正常、进度照样记、断点续播也在，
+  代价是兼容模式只读外挂字幕（内嵌 PGS/VobSub 也由它自己解），而且 APK 里多带了一套解码库（体积 50MB+）。
 - **字幕编码自动认**：`.srt` 不一定是 UTF-8，GBK / GB18030 / Big5 / UTF-16（带不带 BOM 都行）都能认出来，
   不再出现「中文全是乱码」。
 

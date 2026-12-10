@@ -527,6 +527,42 @@ public class PlayerActivity extends AppCompatActivity {
             hint = "这个视频编码手机可能不支持（HEVC 10bit / AV1 常见）";
         }
         toast("播放失败：" + (m.length() > 40 ? m.substring(0, 40) : m) + "\n" + hint);
+        // 容器/编码搞不定时，给个「兼容模式」出口（libvlc 那套解码器能应付 WMV/RMVB/VC-1 等）
+        if (isContainerError(error) || (!looksLikeAudioError(error) && !isIoError(error))) {
+            new android.app.AlertDialog.Builder(this)
+                    .setTitle("换成兼容模式试试？")
+                    .setMessage("内置播放器打不开这个格式（WMV / RMVB / 老式编码常见）。"
+                            + "兼容模式用的是另一套解码器，能播，但字幕只能读外挂的，进度照样记录。")
+                    .setPositiveButton("用兼容模式", (d, w) -> openCompatPlayer())
+                    .setNegativeButton("算了", null)
+                    .show();
+        }
+    }
+
+    /** 带着当前文件/种子信息跳到 libvlc 兼容播放页 */
+    private void openCompatPlayer() {
+        try {
+            android.content.Intent it = new android.content.Intent(this, CompatPlayerActivity.class);
+            if (task == null && directFile != null) {
+                it.putExtra("path", directFile.getAbsolutePath());
+                it.putExtra("name", directFile.getName());
+                it.putExtra("size", directFile.length());
+                it.putExtra("title", directFile.getName());
+            } else if (task != null) {
+                it.putExtra("hash", task.hash);
+                it.putExtra("idx", idx);
+                it.putExtra("title", task.title());
+                it.putExtra("magnet", task.magnet);
+                if (file != null) {
+                    it.putExtra("name", file.name);
+                    it.putExtra("size", file.size);
+                }
+            }
+            startActivity(it);
+            finish();
+        } catch (Throwable e) {
+            toast("兼容模式起不来：" + e.getMessage());
+        }
     }
 
     /** 解析器认不出容器：ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED / Malformed */

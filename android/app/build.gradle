@@ -73,4 +73,7 @@ dependencies {
     // 档 2：FFmpeg 软解音频（AC3/EAC3/DTS/TrueHD）。0.5.0 对应 media3 1.1.1，
     // AAR 直接放在 libs/ 里（jitpack 拉下来不稳定），里面带 4 个 ABI 的 libavcodec
     implementation files('libs/nextlib-media3ext-0.5.0.aar')
+    // 兼容模式垫底：WMV/RMVB/AV1/VP9/VC-1/PGS 这些内置播放器搞不定的，交给 libvlc。
+    // 原版 AAR 声明了 minCompileSdk=36，本工程 compileSdk 33，所以把 metadata 去掉后放 libs/
+    implementation files('libs/libvlc-all-3.7.8.aar')
 }
