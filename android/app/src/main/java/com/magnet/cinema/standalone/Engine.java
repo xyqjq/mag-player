@@ -363,7 +363,13 @@ public final class Engine {
             TorrentHandle th = t.hash != null && !TextUtils.isEmpty(t.hash)
                     ? sm.find(new Sha1Hash(t.hash)) : null;
             if (th != null && th.isValid()) return;
-            if (!TextUtils.isEmpty(t.magnet)) {
+            boolean haveMetaFile = !TextUtils.isEmpty(t.torrent) && new File(t.torrent).exists();
+            if (haveMetaFile) {
+                File tf = new File(t.torrent);
+                TorrentInfo ti = new TorrentInfo(tf);
+                if (TextUtils.isEmpty(t.hash)) t.hash = ti.infoHashV1().toHex();
+                sm.download(ti, root);
+            } else if (!TextUtils.isEmpty(t.magnet)) {
                 sm.download(withTrackers(magnetWithCustom(t.magnet)), root, com.frostwire.jlibtorrent.TorrentFlags.AUTO_MANAGED);
             } else if (!TextUtils.isEmpty(t.torrent)) {
                 File tf = new File(t.torrent);
@@ -383,6 +389,35 @@ public final class Engine {
             }
         } catch (Throwable e) {
             Log.w(TAG, "attach fail " + e);
+        }
+    }
+
+    /**
+     * 元数据到手后立刻存成 files/torrents/<hash>.torrent。
+     * 磁力任务原本只存 magnet 链接，冷启动就得重新找 peer 抓元数据（用户会看到「进度掉回 0%」
+     * 或者一直停在「获取元数据」），存一份种子文件之后重启就直接恢复。
+     */
+    private void persistMetadata(Task t, TorrentHandle th) {
+        if (t == null || th == null) return;
+        if (!TextUtils.isEmpty(t.torrent) && new File(t.torrent).exists()) return;
+        try {
+            TorrentInfo ti = th.torrentFile();
+            if (ti == null) return;
+            File dir = new File(app.getFilesDir(), "torrents");
+            if (!dir.exists()) dir.mkdirs();
+            String h = ti.infoHashV1().toHex();
+            File tf = new File(dir, h + ".torrent");
+            if (!tf.exists()) {
+                java.io.FileOutputStream fo = new java.io.FileOutputStream(tf);
+                fo.write(ti.bencode());
+                fo.close();
+            }
+            t.torrent = tf.getAbsolutePath();
+            if (TextUtils.isEmpty(t.hash)) t.hash = h;
+            saveTasks();
+            Log.i(TAG, "已保存种子信息：" + tf.getName());
+        } catch (Throwable e) {
+            Log.d(TAG, "保存种子信息失败：" + e);
         }
     }
 
@@ -448,6 +483,7 @@ public final class Engine {
                             s.state = "获取元数据 · 节点 " + s.peers;
                         }
                         if (!seqApplied.contains(keyOf(t))) enableSequential(th, keyOf(t));
+                        if (st.hasMetadata()) persistMetadata(t, th);
                         String nm = st.name();
                         if (!TextUtils.isEmpty(nm) && !nm.equals(t.name)) {
                             t.name = nm;
@@ -766,6 +802,47 @@ public final class Engine {
                 }
             } catch (Throwable e) {
                 Log.d(TAG, "窗口优先下载不可用：" + e);
+            }
+        });
+    }
+
+    /**
+     * 文件头尾优先：MP4/MOV 的 moov 索引经常放在文件末尾，边下边播时如果只优先播放窗口，
+     * 播放器拿不到 moov 就永远解析不出时长（表现就是黑屏、没有进度条、也不报错）。
+     * 起播时把文件头几 MB 和末尾几 MB 也提到最高优先级，索引到了就能正常出画面。
+     */
+    public void boostFileEdges(Task t, int idx, long headBytes, long tailBytes) {
+        jobs.offer(() -> {
+            try {
+                if (sm == null || t == null || TextUtils.isEmpty(t.hash)) return;
+                TorrentHandle th = sm.find(new Sha1Hash(t.hash));
+                if (th == null || !th.isValid()) return;
+                TorrentInfo ti = th.torrentFile();
+                if (ti == null) return;
+                FileStorage fs = ti.files();
+                if (idx < 0 || idx >= fs.numFiles()) return;
+                int pieceLen = fs.pieceLength();
+                int nPieces = fs.numPieces();
+                if (pieceLen <= 0 || nPieces <= 0) return;
+                long fileOff = fs.fileOffset(idx);
+                long fileSize = fs.fileSize(idx);
+                if (fileSize <= 0) return;
+                int d = 0;
+                int h0 = (int) Math.max(0, fileOff / pieceLen);
+                int h1 = (int) Math.min(nPieces - 1, (fileOff + Math.min(headBytes, fileSize)) / pieceLen);
+                for (int p = h0; p <= h1; p++) {
+                    th.setPieceDeadline(p, d);
+                    d += 20;
+                }
+                d = 0;
+                int t0 = (int) Math.max(0, (fileOff + Math.max(0, fileSize - tailBytes)) / pieceLen);
+                int t1 = (int) Math.min(nPieces - 1, (fileOff + fileSize - 1) / pieceLen);
+                for (int p = t1; p >= t0; p--) {   // 越靠末尾的索引越先要
+                    th.setPieceDeadline(p, d);
+                    d += 20;
+                }
+            } catch (Throwable e) {
+                Log.d(TAG, "文件头尾优先不可用：" + e);
             }
         });
     }

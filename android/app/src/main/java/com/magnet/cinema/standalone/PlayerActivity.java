@@ -468,6 +468,7 @@ public class PlayerActivity extends AppCompatActivity {
         player.setMediaItem(MediaItem.fromUri(mediaUri(stream)));
         player.prepare();
         Engine.get(this).boostFile(task, idx);
+        if (task != null) Engine.get(this).boostFileEdges(task, idx, 4L << 20, 4L << 20);
         toast("只优先下载当前这一集，其它文件已暂停（任务页可恢复整包下载）");
         h.removeCallbacks(tick);
         h.post(tick);
@@ -496,9 +497,23 @@ public class PlayerActivity extends AppCompatActivity {
                 // 回退缓冲只留 30 秒（边下边播）/ 2 分钟（本地），别一直往后攒
                 .setBackBuffer(stream ? 30000 : 120000, true)
                 .build();
+        // 边下边播时服务端常要等几十秒才凑齐一片，ExoPlayer 默认读超时 8 秒就会自己放弃重试，
+        // 于是表现成「黑屏 + 时不时重连」；这里把网络读超时放宽到 3 分钟。
+        androidx.media3.datasource.DefaultHttpDataSource.Factory http =
+                new androidx.media3.datasource.DefaultHttpDataSource.Factory()
+                        .setConnectTimeoutMs(20000)
+                        .setReadTimeoutMs(180000)
+                        .setAllowCrossProtocolRedirects(true)
+                        .setUserAgent("MagPlayer/2.6");
+        androidx.media3.datasource.DefaultDataSource.Factory dsf =
+                new androidx.media3.datasource.DefaultDataSource.Factory(this, http);
+        androidx.media3.exoplayer.source.DefaultMediaSourceFactory msf =
+                new androidx.media3.exoplayer.source.DefaultMediaSourceFactory(dsf);
+
         return new ExoPlayer.Builder(this, rf)
                 .setTrackSelector(ts)
                 .setLoadControl(lc)
+                .setMediaSourceFactory(msf)
                 .setAudioAttributes(new AudioAttributes.Builder()
                         .setUsage(C.USAGE_MEDIA)
                         .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
@@ -884,10 +899,22 @@ public class PlayerActivity extends AppCompatActivity {
             dur = player.getDuration();
         } catch (Throwable ignored) {
         }
-        boolean waiting = st == Player.STATE_BUFFERING && player.getPlayWhenReady()
-                && pos > 1000 && dur > 0 && pos < dur - 2000;
-        if (!waiting) return;
         long now = System.currentTimeMillis();
+        if (dur <= 0) {
+            // 时长都还没解析出来：多半是 MP4 的 moov 索引在文件末尾，而末尾还没下到
+            if (st == Player.STATE_BUFFERING && player.getPlayWhenReady()
+                    && now - playbackStartAt > 6000 && now - lastDataHint > 12000) {
+                lastDataHint = now;
+                long[] pr = task != null ? Engine.get(this).fileProgress(task, idx) : null;
+                String pct = (pr != null && pr[1] > 0)
+                        ? String.format(java.util.Locale.CHINA, "%.1f%%", 100.0 * pr[0] / pr[1]) : "";
+                toast("正在优先下载文件头/尾" + (pct.isEmpty() ? "" : "（" + pct + "）") + "，索引到就能播");
+            }
+            return;
+        }
+        boolean waiting = st == Player.STATE_BUFFERING && player.getPlayWhenReady()
+                && pos > 1000 && pos < dur - 2000;
+        if (!waiting) return;
         if (now - lastDataHint < 15000) return;
         lastDataHint = now;
         toast("正在等后面的数据，下载中…");

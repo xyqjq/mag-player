@@ -21,6 +21,7 @@ public final class StreamServer {
     private static StreamServer inst;
 
     private final Engine engine;
+    private static volatile long lastWaitLog;
     private ServerSocket server;
     private int port;
 
@@ -178,7 +179,12 @@ public final class StreamServer {
             while (pos <= end) {
                 if (!engine.haveAt(t, idx, pos)) {
                     // 还没下载到这一片：等它一会儿
-                    if (System.currentTimeMillis() - lastMove > 60000) return;
+                    long waited = System.currentTimeMillis() - lastMove;
+                    if (waited > 5000 && System.currentTimeMillis() - lastWaitLog > 5000) {
+                        lastWaitLog = System.currentTimeMillis();
+                        Log.i(TAG, "等待分片 pos=" + pos + " 已等 " + (waited / 1000) + "s");
+                    }
+                    if (System.currentTimeMillis() - lastMove > 180000) return;
                     try {
                         Thread.sleep(120);
                     } catch (InterruptedException ie) {
@@ -190,7 +196,7 @@ public final class StreamServer {
                 raf.seek(pos);
                 int read = raf.read(buf, 0, n);
                 if (read <= 0) {
-                    if (System.currentTimeMillis() - lastMove > 60000) return;
+                    if (System.currentTimeMillis() - lastMove > 180000) return;
                     try {
                         Thread.sleep(120);
                     } catch (InterruptedException ie) {
