@@ -1229,6 +1229,26 @@ public final class Engine {
         }
     }
 
+    /**
+     * 诊断用：告诉 StreamServer 它等的是哪一片、这一片到底有没有。
+     */
+    public String pieceState(Task t, int idx, long filePos) {
+        try {
+            TorrentHandle th = t.hash != null ? sm.find(new Sha1Hash(t.hash)) : null;
+            if (th == null || !th.isValid()) return "no-handle";
+            TorrentInfo ti = th.torrentFile();
+            if (ti == null) return "no-info";
+            FileStorage fs = ti.files();
+            long off = fs.fileOffset(idx);
+            int pl = ti.pieceLength();
+            int p = (int) ((off + filePos) / pl);
+            boolean have = p >= 0 && p < ti.numPieces() && th.havePiece(p);
+            return "p=" + p + " have=" + have + " pieceLen=" + pl + " fileOff=" + off;
+        } catch (Throwable e) {
+            return "err:" + e;
+        }
+    }
+
     /** 已下载字节数 / 总大小：{done, size} */
     public long[] fileProgress(Task t, int idx) {
         try {

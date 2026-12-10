@@ -182,7 +182,8 @@ public final class StreamServer {
                     long waited = System.currentTimeMillis() - lastMove;
                     if (waited > 5000 && System.currentTimeMillis() - lastWaitLog > 5000) {
                         lastWaitLog = System.currentTimeMillis();
-                        Log.i(TAG, "等待分片 pos=" + pos + " 已等 " + (waited / 1000) + "s");
+                        Log.i(TAG, "等待分片 pos=" + pos + " 已等 " + (waited / 1000) + "s "
+                                + engine.pieceState(t, idx, pos));
                     }
                     if (System.currentTimeMillis() - lastMove > 180000) return;
                     try {
