@@ -122,7 +122,7 @@ public class LibraryActivity extends AppCompatActivity {
             load();
             toast("已授权，正在扫描本地视频");
         } else {
-            toast("没授权就扫不到本地视频；想开的话去系统设置里给「磁影」开权限");
+            toast("没授权就扫不到本地视频；想开的话去系统设置里给「MagPlayer」开权限");
             try {
                 startActivity(new android.content.Intent(
                         android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,

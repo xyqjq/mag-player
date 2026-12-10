@@ -34,7 +34,8 @@ from stream import StreamServer
 import sync as syncmod
 from syncui import SyncDialog
 
-APP_NAME = "MagPlayer"
+APP_NAME = "MagPlayer"          # 目录/包名用，保持稳定，别改
+APP_TITLE = "MagPlayer"          # 界面上显示的名字
 VERSION = "2.5.3"
 
 
@@ -60,9 +61,9 @@ def app_data_dir() -> Path:
     if sys.platform != "darwin":
         return portable
     d = Path.home() / "Library" / "Application Support" / APP_NAME
-    # 品牌改名前的目录是 ~/Library/Application Support/磁链影院。
+    # 品牌改名前的目录是 ~/Library/Application Support/MagPlayer。
     # 同一卷优先 rename（下载目录可能很大，不能复制一份）；跨卷才退回复制。
-    old = d.parent / "磁链影院"
+    old = d.parent / "MagPlayer"
     if old.is_dir() and not d.exists():
         try:
             old.rename(d)
@@ -654,7 +655,7 @@ class MainWindow(QWidget):
         self.players: list[PlayerDialog] = []
         self.movie_lib = Library(DATA_DIR, engine, str(MPV_EXE))
         self.site_store = SiteStore(DATA_DIR / "sites.json")
-        self.setWindowTitle(f"{APP_NAME} {VERSION}")
+        self.setWindowTitle(f"{APP_TITLE} {VERSION}")
         self.resize(1060, 700)
         icon = res("icon.ico")
         if icon.exists():
@@ -668,7 +669,7 @@ class MainWindow(QWidget):
         self.logo.setFixedSize(44, 44)
         head_txt = QVBoxLayout()
         head_txt.setSpacing(2)
-        t1 = QLabel(f"{APP_NAME} · 桌面独立版")
+        t1 = QLabel(f"{APP_TITLE} · 桌面独立版")
         t1.setObjectName("title")
         t2 = QLabel("本地 BT 下载 · 边下边播 · 字幕可调 · 不依赖浏览器")
         t2.setObjectName("sub")
@@ -1775,7 +1776,7 @@ def mpv_codec_report(mpv_exe: Path) -> tuple[bool, list[str], list[str]]:
 
 def doctor() -> int:
     """--doctor：不打开主界面，逐项检查运行环境。"""
-    print(f"{APP_NAME} {VERSION} 环境自检")
+    print(f"{APP_TITLE} {VERSION} 环境自检")
     print("-" * 56)
     ok = True
 

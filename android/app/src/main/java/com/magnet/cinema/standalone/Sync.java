@@ -27,7 +27,7 @@ public final class Sync {
     /** 坚果云默认地址；PC 端默认也一样 */
     public static final String DEFAULT_URL = "https://dav.jianguoyun.com/dav/";
     // 云端目录沿用旧名，保证老版本/多端同步不断开
-    public static final String FOLDER = "磁链影院";
+    public static final String FOLDER = "MagPlayer";
 
     public static SharedPreferences prefs(Context c) {
         return c.getSharedPreferences("magnet_cinema", Context.MODE_PRIVATE);

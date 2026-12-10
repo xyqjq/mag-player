@@ -125,7 +125,7 @@ venv-mac/bin/python desktop/test_play.py         # 自动生成测试片并走�
 ```
 
 macOS 打包版的用户数据（播放记录、电影库、站点、封面、字幕缓存）在
-`~/Library/Application Support/MagPlayer/`（首次启动会自动迁移旧 `磁链影院/` 目录，同卷直接移动），升级/重装不会丢；如果 `.app` 同级存在
+`~/Library/Application Support/MagPlayer/`（首次启动会自动迁移旧版目录，同卷直接移动），升级/重装不会丢；如果 `.app` 同级存在
 `data/` 目录，则优先用便携模式。Windows/Linux 仍保持 exe 同级 `data/`。
 
 ### 格式、字幕与 HDR
@@ -329,7 +329,7 @@ App 的运行逻辑（`Updater.java`）：
 
 说明：
 
-- 云端文件沿用旧目录 `我的文件/磁链影院/`（改名后仍兼容，避免多端同步断开；`history.json` / `favorites.json` / `sites.json`，目录不存在会自动创建）。
+- 云端文件沿用旧目录名（改名后仍兼容，避免多端同步断开；`history.json` / `favorites.json` / `sites.json`，目录不存在会自动创建）。
 - 合并规则：同一条记录按 `updated`（更新时间）取新的那条；收藏和站点按条目合并。
 - 密码只保存在本机配置里，不会上传到除你自己的网盘以外的任何地方。
 
