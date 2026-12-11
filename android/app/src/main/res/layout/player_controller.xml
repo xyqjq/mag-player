@@ -1,0 +1,138 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    播放页自定义控制条（PlayerView app:controller_layout_id 指向这里）
+    结构对齐 media3 默认 exo_player_control_view：进度条是独立一层（exo_progress），
+    底部条单独一层（exo_bottom_bar）——PlayerControlView 的动画按这个结构平移两个视图，
+    嵌套在一起会导致滑动位置不对。
+    区别：进度条换成带「拖动时间预览 + 已缓存/需下载」的 PreviewTimeBar，圆点/热区加大。
+    注意：exo_* 的 id 是 media3 库里的资源，必须用 @id/ 引用（不能 @+id/ 重新定义）。
+-->
+<merge xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <!-- 控制条出现时整屏压暗一层（点空白处收起控制条） -->
+    <View
+        android:id="@id/exo_controls_background"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:background="#66000000" />
+
+    <!-- 底部条：时间文字 -->
+    <LinearLayout
+        android:id="@id/exo_bottom_bar"
+        android:layout_width="match_parent"
+        android:layout_height="60dp"
+        android:layout_gravity="bottom"
+        android:background="#99000000"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingLeft="14dp"
+        android:paddingRight="14dp">
+
+        <TextView
+            android:id="@id/exo_position"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textColor="#FFFFFFFF"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:paddingLeft="4dp"
+            android:paddingRight="4dp"
+            android:text="/"
+            android:textColor="#80FFFFFF"
+            android:textSize="13sp" />
+
+        <TextView
+            android:id="@id/exo_duration"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textColor="#B3FFFFFF"
+            android:textSize="13sp" />
+
+        <Space
+            android:layout_width="0dp"
+            android:layout_height="1dp"
+            android:layout_weight="1" />
+    </LinearLayout>
+
+    <!-- 进度条：悬在底部条上方，可见区域 40dp+触摸热区；拖动时 PreviewTimeBar 自己浮出时间气泡 -->
+    <com.magnet.cinema.standalone.PreviewTimeBar
+        android:id="@id/exo_progress"
+        android:layout_width="match_parent"
+        android:layout_height="40dp"
+        android:layout_gravity="bottom"
+        android:layout_marginBottom="52dp"
+        app:bar_gravity="center"
+        app:bar_height="5dp"
+        app:buffered_color="#80FFFFFF"
+        app:played_color="@color/accent"
+        app:scrubber_color="@color/accent"
+        app:scrubber_dragged_size="20dp"
+        app:scrubber_enabled_size="14dp"
+        app:touch_target_height="40dp"
+        app:unplayed_color="#FF3A4350" />
+
+    <!-- 下面这些是 PlayerControlView/PlayerControlViewLayoutManager 会按 id 绑定的空占位，
+         保留它们避免控制条动画时找不到视图；尺寸为 0 不影响界面 -->
+    <LinearLayout
+        android:id="@id/exo_basic_controls"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:orientation="horizontal" />
+
+    <HorizontalScrollView
+        android:id="@id/exo_extra_controls_scroll_view"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:visibility="invisible">
+
+        <LinearLayout
+            android:id="@id/exo_extra_controls"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal" />
+    </HorizontalScrollView>
+
+    <ImageButton
+        android:id="@id/exo_overflow_show"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:background="@android:color/transparent" />
+
+    <ImageButton
+        android:id="@id/exo_overflow_hide"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:background="@android:color/transparent" />
+
+    <LinearLayout
+        android:id="@id/exo_minimal_controls"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|end"
+        android:orientation="horizontal" />
+
+    <!-- 中央播放/暂停 -->
+    <LinearLayout
+        android:id="@id/exo_center_controls"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:gravity="center"
+        android:orientation="horizontal">
+
+        <ImageButton
+            android:id="@id/exo_play_pause"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:background="@android:color/transparent"
+            android:contentDescription="播放/暂停"
+            android:scaleType="centerInside"
+            android:src="@android:drawable/ic_media_play"
+            android:tint="#FFFFFFFF" />
+    </LinearLayout>
+</merge>

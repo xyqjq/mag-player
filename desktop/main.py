@@ -20,7 +20,7 @@ from PySide6.QtGui import QColor, QIcon, QLinearGradient, QPainter
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
                                QFileDialog, QFrame, QHBoxLayout, QHeaderView, QLabel,
                                QLineEdit, QMessageBox, QPushButton, QStyle, QTextEdit,
-                               QStyledItemDelegate, QTableWidget, QTableWidgetItem,
+                               QScrollArea, QStyledItemDelegate, QTableWidget, QTableWidgetItem,
                                QTabWidget, QVBoxLayout, QWidget)
 
 from engine import Engine, human_rate, human_size
@@ -36,7 +36,7 @@ from syncui import SyncDialog
 
 APP_NAME = "MagPlayer"          # 目录/包名用，保持稳定，别改
 APP_TITLE = "MagPlayer"          # 界面上显示的名字
-VERSION = "2.6.0"
+VERSION = "2.6.2"
 
 
 def base_dir() -> Path:
@@ -274,6 +274,19 @@ QLabel#chip { color:#9fb4cc; background-color:#111a26; border:1px solid #1f2b3a;
               border-radius:12px; padding:5px 12px; font-size:12px; }
 QLabel#dim { color:#7d8ea3; }
 QLabel#h1 { font-size:17px; font-weight:600; color:#f4f8ff; }
+QLabel#section { color:#5f9bff; font-size:11px; font-weight:700; letter-spacing:1px; }
+QLabel#rowTitle { font-size:13px; color:#e8eef7; }
+QLabel#rowHint { font-size:11px; color:#7d8ea3; }
+QFrame#divider { background-color:#16202c; border:none; max-height:1px; }
+QScrollArea { background:transparent; border:none; }
+QScrollArea > QWidget > QWidget { background:transparent; }
+QCheckBox { spacing:0px; }
+QCheckBox::indicator { width:38px; height:22px; border:1px solid #2b3a4d; border-radius:11px;
+                       background-color:#131c28; }
+QCheckBox::indicator:hover { border-color:#3d8bfd; }
+QCheckBox::indicator:checked { background-color:#2f7cf6; border-color:#2f7cf6; }
+QToolTip { background-color:#101722; color:#dce6f2; border:1px solid #223041; padding:6px 8px; }
+QTableWidget::item:hover { background-color:#101a26; }
 QLineEdit, QComboBox { background-color:#0d1420; border:1px solid #223041; border-radius:10px;
                        padding:9px 12px; selection-background-color:#2b6cb0; }
 QLineEdit:focus, QComboBox:focus { border-color:#3d8bfd; }
@@ -784,9 +797,27 @@ class MainWindow(QWidget):
             hh.setSectionResizeMode(c, QHeaderView.ResizeToContents)
         self.table.doubleClicked.connect(lambda *_: self.open_files())
 
-        self.empty = QLabel("这里还空着 —— 粘一条磁力链接，或者把 .torrent / 字幕文件直接拖进窗口")
-        self.empty.setObjectName("dim")
-        self.empty.setAlignment(Qt.AlignCenter)
+        # 空任务时的引导区（有任务就隐藏，同时隐藏表头，避免出现一条孤立提示）
+        self.empty = QWidget()
+        self.empty.setMinimumHeight(220)
+        ev = QVBoxLayout(self.empty)
+        ev.setContentsMargins(0, 40, 0, 40)
+        ev.setSpacing(10)
+        ev.addStretch(1)
+        e1 = QLabel("还没有任务")
+        e1.setObjectName("h1")
+        e1.setAlignment(Qt.AlignCenter)
+        e2 = QLabel("粘贴 magnet 磁力链接，或把 .torrent / 字幕文件直接拖进窗口")
+        e2.setObjectName("dim")
+        e2.setAlignment(Qt.AlignCenter)
+        e3 = QLabel("断点续传 · 边下边播 · 自动匹配字幕 · 多设备同步进度")
+        e3.setObjectName("dim")
+        e3.setStyleSheet("font-size:11px; color:#5d6f84;")
+        e3.setAlignment(Qt.AlignCenter)
+        ev.addWidget(e1)
+        ev.addWidget(e2)
+        ev.addWidget(e3)
+        ev.addStretch(1)
 
         card = QFrame()
         card.setObjectName("card")
@@ -1053,6 +1084,7 @@ class MainWindow(QWidget):
             data.sort(key=lambda x: -(x.get("progress") or 0))
         self.rows = data
         self.empty.setVisible(not data)
+        self.table.setVisible(bool(data))
         self._fill_table(data)
         down, up, dht = self.engine.totals()
         self.chip_down.setText("↓ " + human_rate(down))
@@ -1074,8 +1106,11 @@ class MainWindow(QWidget):
         try:
             self.table.setRowCount(len(data))
             for r, it in enumerate(data):
-                self._set(r, 0, it.get("name") or it.get("key", ""))
-                self._set(r, 1, ("已暂停 · " if it.get("paused") else "") + str(it.get("state") or ""))
+                name = it.get("name") or it.get("key", "")
+                self._set(r, 0, name).setToolTip(str(name))
+                st = it.get("state") or ""
+                self._set(r, 1, ("已暂停 · " if it.get("paused") else "") + str(st))
+                self._color_status(r, 1, str(st), bool(it.get("paused")))
                 self._set(r, 2, f"{it.get('progress', 0):.1f}%")
                 self._set(r, 3, human_rate(it.get("rate", 0)) if it.get("rate") else "-")
                 self._set(r, 4, human_size(it.get("size", 0)))
@@ -1089,11 +1124,30 @@ class MainWindow(QWidget):
             self.table.blockSignals(False)
             self._filling = False
 
-    def _set(self, r, c, text):
+    def _set(self, r, c, text) -> QTableWidgetItem:
         item = QTableWidgetItem(str(text))
         if c in (2, 3, 4, 5):
             item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.table.setItem(r, c, item)
+        return item
+
+    def _color_status(self, r, c, state: str, paused: bool):
+        """状态列上色：完成绿、下载/做种蓝、校验/等待黄、出错红、暂停灰。"""
+        if paused:
+            c1 = "#7d8ea3"
+        elif "完成" in state or "做种" in state:
+            c1 = "#2ecc8f"
+        elif "下载" in state:
+            c1 = "#5f9bff"
+        elif "错误" in state or "失败" in state:
+            c1 = "#ef6b6b"
+        elif state:
+            c1 = "#e0b341"
+        else:
+            c1 = "#7d8ea3"
+        item = self.table.item(r, c)
+        if item is not None:
+            item.setForeground(QColor(c1))
 
     def selected(self):
         r = self.table.currentRow()
@@ -1589,123 +1643,261 @@ class HistoryDialog(QDialog):
 
 
 class SettingsDialog(QDialog):
+    """设置：按「网络与下载 → 播放 → TRACKER → 多设备同步 → 其它」分区，与安卓端一致。"""
+
     def __init__(self, parent, engine: Engine):
         super().__init__(parent)
         self.engine = engine
+        self.setObjectName("settings")
         self.setWindowTitle("设置")
-        self.resize(680, 620)
+        self.resize(740, 720)
         cfg = engine.cfg
 
+        # ---------- 控件（逻辑与旧版一致，只换布局） ----------
         self.dir_edit = QLineEdit(str(engine.dl_dir))
+        self.dir_edit.setCursorPosition(0)
         btn_dir = QPushButton("更改")
+        btn_dir.setObjectName("ghost")
         btn_dir.clicked.connect(self.pick_dir)
-        d1 = QHBoxLayout()
-        d1.addWidget(QLabel("下载目录"))
-        d1.addWidget(self.dir_edit, 1)
-        d1.addWidget(btn_dir)
+        dir_box = QWidget()
+        db = QHBoxLayout(dir_box)
+        db.setContentsMargins(0, 0, 0, 0)
+        db.setSpacing(8)
+        db.addWidget(self.dir_edit, 1)
+        db.addWidget(btn_dir)
 
         self.down_limit = QLineEdit(str(cfg.get("max_download_rate", 0)))
+        self.down_limit.setFixedWidth(120)
         self.up_limit = QLineEdit(str(cfg.get("max_upload_rate", 0)))
+        self.up_limit.setFixedWidth(120)
 
-        self.chk_hdr = QCheckBox("HDR 视频自动色调映射（推荐）")
-        self.chk_hdr.setChecked(bool(cfg.get("hdr_tone_mapping", True)))
-        self.chk_hdr.setToolTip("把 HDR10/HLG 片源映射到当前显示器；SDR 片源不受影响")
-        self.chk_10bit = QCheckBox("10bit 输出（实验，需显示器和显卡支持）")
-        self.chk_10bit.setChecked(bool(cfg.get("tenbit_output", False)))
-        self.chk_10bit.setToolTip("失败时会自动回退到 8bit，不会影响播放")
-        # 10bit surface 是 macOS 单窗口 libmpv 的实现；Windows 的 --wid 路径
-        # 由 mpv 自己创建窗口，这个开关在 Windows 上不生效，直接隐藏避免误导。
+        def _chk(key: str, default=False) -> QCheckBox:
+            c = QCheckBox()
+            c.setChecked(bool(cfg.get(key, default)))
+            return c
+
+        self.chk_hdr = _chk("hdr_tone_mapping", True)
+        self.chk_10bit = _chk("tenbit_output")
+        # 10bit surface 是 macOS 单窗口 libmpv 的实现；Windows 的 --wid 路径由 mpv 自己建窗口，
+        # 这个开关在 Windows 上不生效，直接隐藏避免误导。
         if sys.platform != "darwin":
             self.chk_10bit.setVisible(False)
-        self.chk_spdif = QCheckBox("音频直通 DTS/TrueHD/AC3（需要功放/接收机支持）")
-        self.chk_spdif.setChecked(bool(cfg.get("audio_passthrough", False)))
-        self.chk_exclusive = QCheckBox("音频独占（避免被其它程序抢占）")
-        self.chk_exclusive.setChecked(bool(cfg.get("audio_exclusive", False)))
-        self.chk_translate = QCheckBox("允许在线字幕翻译（文本会发送到 MyMemory 免费接口）")
-        self.chk_translate.setChecked(bool(cfg.get("allow_online_translate", False)))
-        # 放在音频选项之后（self.chk_exclusive 已加入布局的位置）
+        self.chk_spdif = _chk("audio_passthrough")
+        self.chk_exclusive = _chk("audio_exclusive")
+        self.chk_translate = _chk("allow_online_translate")
 
         self.net_mode = QComboBox()
-        self.net_mode.addItem("公网（可被 peer 连接；自动 UPnP/NAT-PMP 端口映射）", "public")
-        self.net_mode.addItem("仅本机/局域网（不连公网 DHT，不做端口映射）", "local")
-        self.net_mode.addItem("离线（只连手动添加的 peer，不监听）", "off")
+        self.net_mode.addItem("公网（做种，自动端口映射）", "public")
+        self.net_mode.addItem("仅本机 / 局域网", "local")
+        self.net_mode.addItem("离线（只连手动 peer）", "off")
+        self.net_mode.setFixedWidth(230)
         _mode = str(cfg.get("network_mode") or "public")
         for i in range(self.net_mode.count()):
             if self.net_mode.itemData(i) == _mode:
                 self.net_mode.setCurrentIndex(i)
                 break
-        self.net_mode.setToolTip(
-            "公网模式会向路由器请求端口映射，并在 DHT 上公开你的 IP；\n"
-            "不想做种/被连接时选「仅本机」或「离线」。")
+        self.net_mode.setToolTip("公网模式会向路由器请求端口映射，并在 DHT 上公开你的 IP；\n"
+                                 "不想做种/被连接时选「仅本机」或「离线」。")
 
         self.trk_edit = QTextEdit()
         self.trk_edit.setFixedHeight(96)
         self.trk_edit.setPlainText(str(cfg.get("trackers") or ""))
         self.trk_edit.setPlaceholderText("udp://tracker.example.com:1337/announce（每行一个）")
+
         self.sub_edit = QLineEdit(str(cfg.get("tracker_subs") or ""))
         self.sub_edit.setPlaceholderText("https://cf.trackerslist.com/all.txt（每行一个，可留空）")
-        btn_trk_sub = QPushButton("从订阅地址更新 tracker")
+        btn_trk_sub = QPushButton("更新")
         btn_trk_sub.setObjectName("ghost")
+        btn_trk_sub.setToolTip("从上面的订阅地址拉取 tracker 列表，补到已有任务")
         btn_trk_sub.clicked.connect(self.pull_tracker_subs)
+        sub_box = QWidget()
+        sb = QHBoxLayout(sub_box)
+        sb.setContentsMargins(0, 0, 0, 0)
+        sb.setSpacing(8)
+        sb.addWidget(self.sub_edit, 1)
+        sb.addWidget(btn_trk_sub)
 
-        # 多设备同步：单独一页，跟截图里的结构一致
+        # 多设备同步
         self.sync_info = QLabel("")
-        self.sync_info.setObjectName("dim")
+        self.sync_info.setObjectName("rowHint")
         self.sync_info.setWordWrap(True)
         btn_sync = QPushButton("多设备同步…")
+        btn_sync.setObjectName("ghost")
         btn_sync.clicked.connect(self.open_sync)
+        sync_box = QWidget()
+        yb = QVBoxLayout(sync_box)
+        yb.setContentsMargins(0, 0, 0, 0)
+        yb.setSpacing(8)
+        yb.addWidget(self.sync_info)
+        yb.addWidget(btn_sync, 0, Qt.AlignLeft)
+        self.refresh_sync_info()
+
+        # 其它
         btn_update = QPushButton("检查更新")
         btn_update.setObjectName("ghost")
         btn_update.clicked.connect(lambda: check_update(self.parent(), manual=True))
-        self.refresh_sync_info()
+        btn_data = QPushButton("打开")
+        btn_data.setObjectName("ghost")
+        btn_data.clicked.connect(self.open_data_dir)
 
-        tip = QLabel("限速填 0 表示不限（单位 KB/s）。")
+        # ---------- 布局 ----------
+        head = QVBoxLayout()
+        head.setSpacing(2)
+        t = QLabel("设置")
+        t.setObjectName("h1")
+        s = QLabel("改动只影响本机；下载与播放相关设置保存后立即生效")
+        s.setObjectName("sub")
+        head.addWidget(t)
+        head.addWidget(s)
+
+        body = QWidget()
+        bl = QVBoxLayout(body)
+        bl.setContentsMargins(0, 0, 12, 4)
+        bl.setSpacing(6)
+
+        bl.addSpacing(4)
+        bl.addWidget(self._section("网络与下载"))
+        card, cl = self._card()
+        bl.addWidget(card)
+        self._row_wide(cl, "下载目录", "影片保存位置；空间紧张可以换到外置硬盘", dir_box)
+        self._row(cl, "下载限速", "0 表示不限速，单位 KB/s，只限制 BT 下载", self.down_limit)
+        self._row(cl, "上传限速", "0 表示不限速；做种上传会占用上行带宽", self.up_limit)
+        self._row(cl, "BT 网络模式", "公开＝公网做种，peer 更多更快；仅本机/离线更隐蔽",
+                  self.net_mode, last=True)
+
+        bl.addSpacing(14)
+        bl.addWidget(self._section("播放"))
+        card, cl = self._card()
+        bl.addWidget(card)
+        self._row(cl, "HDR 自动色调映射", "把 HDR10/HLG 片源映射到当前显示器；SDR 片源不受影响",
+                  self.chk_hdr)
+        self._row(cl, "10bit 输出（实验）", "需要显示器和显卡支持；失败会自动回退 8bit", self.chk_10bit)
+        self._row(cl, "音频直通 DTS/TrueHD/AC3", "需要功放/接收机支持；开错可能没声音", self.chk_spdif)
+        self._row(cl, "音频独占", "避免被其它程序抢占，独占声卡", self.chk_exclusive)
+        self._row(cl, "在线字幕翻译", "文本会发送到 MyMemory 免费接口，敏感内容慎用",
+                  self.chk_translate, last=True)
+
+        bl.addSpacing(14)
+        bl.addWidget(self._section("TRACKER"))
+        card, cl = self._card()
+        bl.addWidget(card)
+        self._row_wide(cl, "BT tracker", "内置列表之外再补这些，每行一个", self.trk_edit)
+        self._row_wide(cl, "订阅地址", "启动时每天自动拉一次；点「更新」可立即拉取并补到已有任务",
+                       sub_box, last=True)
+
+        bl.addSpacing(14)
+        bl.addWidget(self._section("多设备同步"))
+        card, cl = self._card()
+        bl.addWidget(card)
+        self._row_wide(cl, "WebDAV / 坚果云", "电脑和手机之间同步观看记录、收藏和站点",
+                       sync_box, last=True)
+
+        bl.addSpacing(14)
+        bl.addWidget(self._section("其它"))
+        card, cl = self._card()
+        bl.addWidget(card)
+        self._row(cl, "版本", f"当前 {VERSION}", btn_update)
+        self._row(cl, "数据目录", str(DATA_DIR), btn_data, last=True)
+        bl.addStretch(1)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setWidget(body)
+
+        tip = QLabel("提示：限速填 0 表示不限；修改下载目录后，已下载的文件不会自动搬家。")
         tip.setObjectName("dim")
-
         btn_save = QPushButton("保存")
+        btn_save.setObjectName("primary")
         btn_save.setDefault(True)
         btn_save.clicked.connect(self.save)
         btn_cancel = QPushButton("取消")
+        btn_cancel.setObjectName("ghost")
         btn_cancel.clicked.connect(self.reject)
         bar = QHBoxLayout()
-        bar.addStretch(1)
-        bar.addWidget(btn_save)
+        bar.addWidget(tip, 1)
         bar.addWidget(btn_cancel)
+        bar.addWidget(btn_save)
 
         root = QVBoxLayout(self)
-        root.addWidget(QLabel("下载"))
-        root.addLayout(d1)
+        root.setContentsMargins(18, 16, 18, 14)
+        root.addLayout(head)
         root.addSpacing(10)
-        root.addWidget(QLabel("多设备同步（WebDAV / 坚果云）"))
-        root.addWidget(self.sync_info)
-        root.addWidget(btn_sync)
-        root.addWidget(btn_update)
-        root.addSpacing(4)
-        root.addWidget(tip)
-        lim = QHBoxLayout()
-        lim.addWidget(QLabel("下载限速 KB/s"))
-        lim.addWidget(self.down_limit)
-        lim.addWidget(QLabel("上传限速 KB/s"))
-        lim.addWidget(self.up_limit)
-        root.addLayout(lim)
+        root.addWidget(scroll, 1)
         root.addSpacing(8)
-        root.addWidget(QLabel("网络"))
-        root.addWidget(self.net_mode)
-        root.addSpacing(8)
-        root.addWidget(QLabel("BT tracker（每行一个，内置列表之外再补这些）"))
-        root.addWidget(self.trk_edit)
-        root.addWidget(QLabel("tracker 订阅地址（App 启动时每天自动拉一次）"))
-        root.addWidget(self.sub_edit)
-        root.addWidget(btn_trk_sub)
-        root.addSpacing(10)
-        root.addWidget(QLabel("播放"))
-        root.addWidget(self.chk_hdr)
-        root.addWidget(self.chk_10bit)
-        root.addWidget(self.chk_spdif)
-        root.addWidget(self.chk_exclusive)
-        root.addWidget(self.chk_translate)
-        root.addStretch(1)
         root.addLayout(bar)
+
+    # ---------- 分区/卡片/行 的小工具 ----------
+    def _section(self, text: str) -> QLabel:
+        lab = QLabel(text)
+        lab.setObjectName("section")
+        return lab
+
+    def _card(self):
+        card = QFrame()
+        card.setObjectName("card")
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(16, 4, 16, 4)
+        lay.setSpacing(0)
+        return card, lay
+
+    def _divider(self) -> QFrame:
+        line = QFrame()
+        line.setObjectName("divider")
+        line.setFixedHeight(1)
+        return line
+
+    def _row(self, lay, title: str, hint: str, ctrl: QWidget, last: bool = False):
+        """一行：左边标题+说明，右边控件（复选框/下拉/输入框右对齐）。"""
+        row = QWidget()
+        h = QHBoxLayout(row)
+        h.setContentsMargins(0, 12, 0, 12)
+        h.setSpacing(16)
+        left = QVBoxLayout()
+        left.setSpacing(3)
+        t = QLabel(title)
+        t.setObjectName("rowTitle")
+        left.addWidget(t)
+        if hint:
+            d = QLabel(hint)
+            d.setObjectName("rowHint")
+            d.setWordWrap(True)
+            left.addWidget(d)
+        h.addLayout(left, 1)
+        h.addWidget(ctrl, 0, Qt.AlignVCenter)
+        lay.addWidget(row)
+        if not last:
+            lay.addWidget(self._divider())
+
+    def _row_wide(self, lay, title: str, hint: str, ctrl: QWidget, last: bool = False):
+        """整行控件：标题/说明在上，长控件（文本框/多按钮）在下占满宽度。"""
+        row = QWidget()
+        v = QVBoxLayout(row)
+        v.setContentsMargins(0, 12, 0, 12)
+        v.setSpacing(7)
+        t = QLabel(title)
+        t.setObjectName("rowTitle")
+        v.addWidget(t)
+        if hint:
+            d = QLabel(hint)
+            d.setObjectName("rowHint")
+            d.setWordWrap(True)
+            v.addWidget(d)
+        v.addWidget(ctrl)
+        lay.addWidget(row)
+        if not last:
+            lay.addWidget(self._divider())
+
+    def open_data_dir(self):
+        try:
+            if sys.platform == "darwin":
+                subprocess.Popen(["open", str(DATA_DIR)])
+            elif os.name == "nt":
+                os.startfile(str(DATA_DIR))  # type: ignore[attr-defined]
+            else:
+                subprocess.Popen(["xdg-open", str(DATA_DIR)])
+        except Exception:
+            QMessageBox.information(self, "数据目录", str(DATA_DIR))
 
     def refresh_sync_info(self):
         cfg = syncmod.normalize(self.engine.cfg.get("sync") or {})
@@ -1713,8 +1905,7 @@ class SettingsDialog(QDialog):
             state = "已启用" if cfg.get("enabled") else "未启用"
             self.sync_info.setText(f"{state} · {cfg.get('url') or ''} · 账号 {cfg.get('user')}")
         else:
-            self.sync_info.setText("还没配置。点下面按钮填坚果云账号和应用密码，"
-                                   "就能在电脑和手机之间同步观看记录、收藏和站点。")
+            self.sync_info.setText("还没配置：点下面按钮填坚果云账号和应用密码即可启用。")
 
     def open_sync(self):
         p = self.parent()

@@ -1,14 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@android:color/black">
 
+    <!-- 自定义播放控制条：把默认的 DefaultTimeBar 换成带拖动预览的 PreviewTimeBar -->
     <androidx.media3.ui.PlayerView
         android:id="@+id/player"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="@android:color/black" />
+        android:background="@android:color/black"
+        app:controller_layout_id="@layout/player_controller" />
 
     <TextView
         android:id="@+id/waitStatus"
@@ -42,12 +46,15 @@
         android:textColor="#FFFFFFFF"
         android:textSize="20sp" />
 
+    <!-- 顶栏 5 个按钮：360dp 小屏也要一行放得下，所以左右 padding 取 10dp、按钮间距 6dp -->
     <LinearLayout
         android:id="@+id/topBar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="top"
-        android:layout_margin="10dp"
+        android:layout_marginLeft="10dp"
+        android:layout_marginRight="10dp"
+        android:layout_marginTop="10dp"
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
@@ -56,8 +63,8 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:background="#99000000"
-            android:paddingLeft="14dp"
-            android:paddingRight="14dp"
+            android:paddingLeft="10dp"
+            android:paddingRight="10dp"
             android:paddingTop="8dp"
             android:paddingBottom="8dp"
             android:text="← 返回"
@@ -73,10 +80,10 @@
             android:id="@+id/btnLock"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginRight="8dp"
+            android:layout_marginLeft="6dp"
             android:background="#99000000"
-            android:paddingLeft="14dp"
-            android:paddingRight="14dp"
+            android:paddingLeft="10dp"
+            android:paddingRight="10dp"
             android:paddingTop="8dp"
             android:paddingBottom="8dp"
             android:text="🔒 锁定"
@@ -87,13 +94,28 @@
             android:id="@+id/btnFs"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginRight="8dp"
+            android:layout_marginLeft="6dp"
             android:background="#99000000"
-            android:paddingLeft="14dp"
-            android:paddingRight="14dp"
+            android:paddingLeft="10dp"
+            android:paddingRight="10dp"
             android:paddingTop="8dp"
             android:paddingBottom="8dp"
-            android:text="⛶ 全屏"
+            android:text="全屏"
+            android:textColor="#FFFFFFFF"
+            android:textSize="12sp" />
+
+        <!-- 横竖屏切换：文案表示「点一下会锁到哪个方向」，由代码根据当前状态刷新 -->
+        <TextView
+            android:id="@+id/btnOrient"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginLeft="6dp"
+            android:background="#99000000"
+            android:paddingLeft="10dp"
+            android:paddingRight="10dp"
+            android:paddingTop="8dp"
+            android:paddingBottom="8dp"
+            android:text="横屏"
             android:textColor="#FFFFFFFF"
             android:textSize="12sp" />
 
@@ -101,9 +123,10 @@
             android:id="@+id/btnPanel"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:layout_marginLeft="6dp"
             android:background="#99000000"
-            android:paddingLeft="14dp"
-            android:paddingRight="14dp"
+            android:paddingLeft="10dp"
+            android:paddingRight="10dp"
             android:paddingTop="8dp"
             android:paddingBottom="8dp"
             android:text="字幕 / 设置"
@@ -136,7 +159,9 @@
         android:padding="10dp"
         android:visibility="gone">
 
+        <!-- 竖屏时高度由代码改为屏幕可用高度的一半，避免面板把视频全挡住 -->
         <ScrollView
+            android:id="@+id/panelScroll"
             android:layout_width="match_parent"
             android:layout_height="250dp">
 

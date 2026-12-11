@@ -43,6 +43,43 @@ def mpv_missing_text(mpv_exe: str) -> str:
             f"{hint}\n然后重启本程序。")
 
 
+STREAM_URL_RE = re.compile(r"^https?://[^/]+/s/([0-9A-Za-z]+)/(\d+)")
+
+
+def engine_for_url(url: str):
+    """从本地流媒体地址反查引擎和 key/index；本地文件/外部地址返回 (None, None, None)。
+
+    engine 是全局单例（engine.active_engine），这样不用改 main.py 传参。
+    """
+    try:
+        m = STREAM_URL_RE.match(str(url or ""))
+        if not m:
+            return None, None, None
+        from engine import active_engine
+        eng = active_engine()
+        if eng is None:
+            return None, None, None
+        return eng, m.group(1), int(m.group(2))
+    except Exception:
+        return None, None, None
+
+
+def humanize_playback_error(msg: str, streaming: bool) -> str:
+    """把播放器错误翻译成人话（边下边播时优先提示来源问题，不丢原始信息）。"""
+    text = str(msg or "").strip()
+    low = text.lower()
+    if not streaming:
+        return text or "播放失败，请稍后再试。"
+    if any(k in low for k in ("timeout", "timed out", "network", "connection",
+                              "unable", "error", "failed", "eof", "unexpected",
+                              "中断", "失败", "超时", "网络", "断开")):
+        return ("这一段暂时没有可用来源，下载器仍在寻找，请稍候或换个时间点。"
+                "（也可以拖进度条跳过这一段）")
+    if not text:
+        return "这一段暂时没有可用来源，下载器仍在寻找，请稍候或换个时间点。"
+    return text
+
+
 def parse_srt_text(txt: str):
     """返回 [(start_ms, end_ms, text)]，兼容 srt / vtt"""
     cues = []
@@ -453,7 +490,7 @@ class MpvWidget(QWidget):
 class PlayerDialog(QDialog):
     """播放窗口：画面 + 控制条 + 字幕面板"""
 
-    polled = Signal(float, float, object)
+    polled = Signal(float, float, object, object, object, object, object)
     translated = Signal(object, bool, str, str)
     ended = Signal()
     failed = Signal(str)
@@ -616,18 +653,39 @@ class PlayerDialog(QDialog):
         self.lbl_tip = QLabel("")
         self.lbl_tip.setStyleSheet("color:#9aa7b8;font-size:11px;")
 
+        # 边下边播状态条：半透明深底白字，顶部一行，窗口缩放/全屏时都跟着布局可见
+        self.lbl_buf = QLabel("")
+        self.lbl_buf.setWordWrap(True)
+        self.lbl_buf.setAlignment(Qt.AlignCenter)
+        self.lbl_buf.setStyleSheet(
+            "QLabel{background-color:rgba(10,14,20,225);color:#f4f7fc;"
+            "border:0;border-radius:6px;padding:7px 14px;font-size:14px;}")
+        self.lbl_buf.setVisible(False)
+
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(4)
+        root.addWidget(self.lbl_buf)
         root.addWidget(self.video_widget, 1)
         root.addWidget(self.lbl_tip)
         root.addWidget(self.ctrl)
         root.addWidget(self.panel)
         root.addWidget(self.audio_panel)
 
+        # 边下边播状态条用的引擎/位置状态（只读，不阻塞界面线程）
+        self._eng, self._eng_key, self._eng_idx = engine_for_url(url)
+        self._mpv_pfc = None       # mpv paused-for-cache
+        self._mpv_bufs = None      # mpv cache-buffering-state（0-100）
+        self._mpv_paused = False
+        self._buf_last_pos = -1.0
+        self._buf_stall_t = time.time()
+
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._poll)
         self.timer.start(400)
+        self.buf_timer = QTimer(self)
+        self.buf_timer.timeout.connect(self._tick_buf_label)
+        self.buf_timer.start(500)
         # 后台线程不能直接碰界面，统一用信号排队回主线程
         self.polled.connect(self._apply_poll)
         self.translated.connect(self._translate_done)
@@ -708,10 +766,15 @@ class PlayerDialog(QDialog):
 
     # ---------------- 基础控制
     def _on_fail(self, msg):
+        msg = humanize_playback_error(msg, self._eng is not None)
         self.lbl_tip.setText(msg)
+        if self._eng is not None:
+            # 边下边播失败：状态条常驻人话提示，别只留一个英文错误框
+            self._show_buf(msg, force=True)
         if not self._terminal_sent and not self._closing:
             self._terminal_sent = True
             self.timer.stop()
+            self.buf_timer.stop()
             self.failed.emit(msg)
 
     def toggle_pause(self):
@@ -1128,11 +1191,21 @@ class PlayerDialog(QDialog):
                     else bool(ipc.get("fullscreen", False))
             except Exception:
                 pos, dur, fs = 0, 0, None
-            self.polled.emit(pos, dur, fs)
+            # 边下边播卡住判断：mpv 的 paused-for-cache / cache-buffering-state，
+            # 以及 mpv 自己报的 error（有的话直接走失败流程）
+            pfc = bufs = paused = err = None
+            try:
+                pfc = bool(ipc.get("paused-for-cache", False))
+                bufs = ipc.get("cache-buffering-state", None)
+                paused = bool(ipc.get("pause", False))
+                err = ipc.get("error", None)
+            except Exception:
+                pass
+            self.polled.emit(pos, dur, fs, pfc, bufs, paused, err)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _apply_poll(self, pos, dur, fs=None):
+    def _apply_poll(self, pos, dur, fs=None, pfc=None, bufs=None, paused=None, err=None):
         self._poll_busy = False
         try:
             pos = float(pos or 0)
@@ -1140,6 +1213,19 @@ class PlayerDialog(QDialog):
         except (TypeError, ValueError):
             pos, dur = 0.0, 0.0
         self._last_pos, self._last_dur = pos, dur
+        if err:
+            self._on_fail(str(err))
+            return
+        if pfc is not None:
+            self._mpv_pfc = bool(pfc)
+        if paused is not None:
+            self._mpv_paused = bool(paused)
+        if bufs is not None:
+            try:
+                self._mpv_bufs = int(bufs)
+            except (TypeError, ValueError):
+                self._mpv_bufs = None
+        self._tick_buf_label()
         if pos > 0.05:
             self._seen_playback = True
         if (not IS_WIN and not getattr(self.video_widget, "embedded", False)
@@ -1169,8 +1255,65 @@ class PlayerDialog(QDialog):
             except Exception:
                 pass
 
+    # ---------------- 边下边播状态条
+    def _show_buf(self, text: str, force: bool = False):
+        """显示/隐藏顶部的下载状态条；force=True 时不自动收起（用于失败提示）。"""
+        if force:
+            self._buf_force = True
+        elif getattr(self, "_buf_force", False):
+            return
+        if not text:
+            if not self.lbl_buf.isHidden():
+                self.lbl_buf.setVisible(False)
+            return
+        if self.lbl_buf.text() != text:
+            self.lbl_buf.setText(text)
+        if self.lbl_buf.isHidden():
+            self.lbl_buf.setVisible(True)
+
+    def _tick_buf_label(self):
+        """每 500ms 判断一次：mpv 在等缓存且播放位置 3 秒没动 → 显示补数据提示。"""
+        if self._closing or self._terminal_sent or getattr(self, "_buf_force", False):
+            return
+        now = time.time()
+        pos = float(self._last_pos or 0.0)
+        moved = abs(pos - self._buf_last_pos) > 0.25
+        if moved:
+            self._buf_last_pos = pos
+            self._buf_stall_t = now
+        elif self._buf_stall_t <= 0:
+            self._buf_stall_t = now
+        near_end = self._last_dur > 0 and pos >= self._last_dur - 1.0
+        if self._mpv_paused or near_end:
+            self._show_buf("")
+            return
+        waiting = bool(self._mpv_pfc) or (self._mpv_bufs is not None and self._mpv_bufs < 100)
+        stalled = (not moved) and (now - self._buf_stall_t >= 3.0)
+        if self._eng is None or not (waiting or stalled):
+            self._show_buf("")
+            return
+        # 位置前进说明补上了，先不显示；只有真的停住才提示
+        if not stalled:
+            self._show_buf("")
+            return
+        try:
+            info = self._eng.read_status(self._eng_key)
+        except Exception:
+            info = {}
+        rate = int(info.get("rate") or 0)
+        peers = int(info.get("peers") or 0)
+        text = "这一段还没下完，正在补 · %s · %d 个源" % (
+            human_rate_text(rate), peers)
+        if peers <= 0:
+            text += "（暂时没连上 peer，下载器还在找，请稍候）"
+        self._show_buf(text)
+
     def closeEvent(self, e):
         self._closing = True
+        try:
+            self.buf_timer.stop()
+        except Exception:
+            pass
         try:
             if self.on_report and self._last_dur > 0 and self._last_pos > 3:
                 self.on_report(self._last_pos, self._last_dur, self.sub_path)
@@ -1185,6 +1328,17 @@ class PlayerDialog(QDialog):
             except Exception:
                 pass
         super().closeEvent(e)
+
+
+def human_rate_text(n) -> str:
+    n = float(n or 0)
+    if n <= 0:
+        return "0 KB/s"
+    for u in ("B/s", "KB/s", "MB/s", "GB/s"):
+        if n < 1024 or u == "GB/s":
+            return ("%.0f %s" % (n, u)) if u == "B/s" else ("%.2f %s" % (n, u))
+        n /= 1024.0
+    return "0 KB/s"
 
 
 def fmt(sec) -> str:

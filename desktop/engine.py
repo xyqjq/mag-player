@@ -43,6 +43,39 @@ def human_rate(n) -> str:
     return human_size(n) + "/s" if n and n > 0 else "0 KB/s"
 
 
+# ---------------- 读位置驱动的下载调度（边下边播）
+# 全局最近创建的引擎：界面线程拿不到 Engine 引用时（例如播放器只拿到 HTTP 地址），
+# 用 active_engine() 读取下载/任务快照，只读、不建会话。
+_ACTIVE_ENGINE = None
+
+
+def active_engine():
+    eng = _ACTIVE_ENGINE
+    return eng if eng is not None else None
+
+
+def piece_runs(missing, max_runs: int = 40) -> str:
+    """把缺失分片连续段压成 "215-216 222-225 …" 形式，最多列 max_runs 段。"""
+    runs = []
+    start = prev = None
+    for q in missing:
+        if start is None:
+            start = prev = q
+        elif q == prev + 1:
+            prev = q
+        else:
+            runs.append((start, prev))
+            start = prev = q
+    if start is not None:
+        runs.append((start, prev))
+    parts = []
+    for a, b in runs[:max_runs]:
+        parts.append(str(a) if a == b else "%d-%d" % (a, b))
+    if len(runs) > max_runs:
+        parts.append("…")
+    return " ".join(parts)
+
+
 class Engine:
     def __init__(self, base_dir: Path):
         self.base = Path(base_dir)
@@ -64,8 +97,17 @@ class Engine:
         self.items: dict[str, dict] = {}
         self.ses = None
         self._snap: dict[str, dict] = {}
+        # 边下边播：读指针窗口状态与节流表（prio 锁只保护这些字段，不与 self.lock 嵌套）
+        self._prio_lock = threading.RLock()
+        self._read_win: dict[str, dict] = {}  # key -> {idx, p0, p1, cut, win_last, t_apply}
+        self._read_call: dict[str, float] = {}  # key -> 上次 prioritize_read 调用时间
+        self._read_active: dict[str, int] = {}  # key -> 正在读的 HTTP 连接数
+        self._holes_last: dict[tuple, float] = {}  # (key, idx) -> 上次缺片统计时间
+        self._read_restore: dict[str, tuple] = {}  # key -> (file_priorities, piece_prios)
         self._build()
         self._load_tasks()
+        global _ACTIVE_ENGINE
+        _ACTIVE_ENGINE = self
         threading.Thread(target=self._tick, daemon=True).start()
         # tracker 订阅：启动时若离上次更新超过 20 小时，后台静默拉一次
         try:
@@ -690,12 +732,291 @@ class Engine:
         except Exception:
             return False
 
-    def wait_piece(self, h, ti, piece, idle_timeout=45.0, hard_timeout=600.0):
+    # ---------------- 边下边播：按 HTTP 读位置设分片优先级
+    def _set_piece_priorities(self, h, prios) -> bool:
+        """整表下发分片优先级；老版本没有 prioritize_pieces 时退化为逐片设置。"""
+        try:
+            h.prioritize_pieces(prios)
+            return True
+        except Exception:
+            pass
+        try:
+            for i, p in enumerate(prios):
+                h.piece_priority(i, p)
+            return True
+        except Exception:
+            return False
+
+    def _restore_prios_for(self, h, n, key) -> list:
+        """按当前「文件优先级」推出分片默认优先级，供退出播放窗口时还原。
+
+        不能一律还原成 4：boost_file 只把播放文件设高、其它文件设 0，
+        一律 4 会把整包所有文件重新拉起来（破坏既有行为）。
+        """
+        try:
+            fps = tuple(int(x) for x in h.file_priorities())
+        except Exception:
+            fps = ()
+        k = str(key)
+        with self._prio_lock:
+            cached = self._read_restore.get(k)
+        if cached is not None and cached[0] == fps and len(cached[1]) == n:
+            return cached[1]
+        prios = [4] * n
+        if fps:
+            try:
+                fs = h.torrent_file().files()
+                for q in range(n):
+                    try:
+                        fi = fs.file_index_at_piece(q)
+                    except Exception:
+                        break
+                    if 0 <= fi < len(fps):
+                        prios[q] = max(0, min(7, fps[fi]))
+            except Exception:
+                pass
+        with self._prio_lock:
+            self._read_restore[k] = (fps, prios)
+        return prios
+
+    def _read_enter(self, key):
+        k = str(key)
+        with self._prio_lock:
+            self._read_active[k] = self._read_active.get(k, 0) + 1
+
+    def _read_exit(self, key):
+        k = str(key)
+        with self._prio_lock:
+            left = max(0, self._read_active.get(k, 0) - 1)
+            if left:
+                self._read_active[k] = left
+            else:
+                self._read_active.pop(k, None)
+            self._read_call.pop(k, None)
+        if not left:
+            self.release_read(k)
+
+    def prioritize_read(self, key, idx, pos, ahead=16 * 1024 * 1024,
+                        min_interval=1.0, refresh=3.0) -> bool:
+        """按当前读指针 pos 调度下载：把播放窗口外的分片优先级清零，窗口内设最高。
+
+        - 窗口 [p0, p1]：p0 覆盖 pos，p1 覆盖 pos+16MB（且不超出该文件末片）；
+          cut = max(文件首片, p0-1)，win_last = min(文件末片, p1+8)；
+          窗口已全部下完时 win_last 放到文件末片，让顺序下载自然往前跑。
+        - 窗口外一律 0（完全不抓），窗口内 7；p0..p0+8 再设 piece_deadline。
+        - 1s 节流；同一窗口 3s 内不重复下发；切换窗口时清掉旧窗口的 deadline。
+        - 返回是否真的下发了一次优先级。
+        """
+        try:
+            k = str(key)
+            now = time.time()
+            with self._prio_lock:
+                if now - self._read_call.get(k, 0.0) < min_interval:
+                    return False
+                self._read_call[k] = now
+            it, h, ti, fs, _path = self.file_abs(k, idx)
+            n = ti.num_pieces()
+            piece_len = ti.piece_length()
+            if n <= 0 or piece_len <= 0:
+                return False
+            foff, fsize = fs.file_offset(idx), fs.file_size(idx)
+            if fsize <= 0:
+                return False
+            self._restore_prios_for(h, n, k)
+            at = max(0, min(int(pos or 0), fsize - 1))
+            p0 = max(0, (foff + at) // piece_len)
+            p1 = min(n - 1, (foff + at + ahead) // piece_len)
+            p_first = max(0, foff // piece_len)
+            p_last = min(n - 1, (foff + fsize - 1) // piece_len)
+            p0 = min(max(p0, p_first), p_last)
+            p1 = min(max(p1, p0), p_last)
+            cut = max(p_first, p0 - 1)
+            win_last = min(p_last, p1 + 8)
+            applied = False
+            with self._prio_lock:
+                st = self._read_win.get(k)
+                same = (st is not None and st.get("idx") == idx
+                        and st.get("p0") == p0 and st.get("p1") == p1
+                        and st.get("cut") == cut)
+                stale = st is None or now - st.get("t_apply", 0.0) >= refresh
+                if not same and st is not None:
+                    stale = True
+                if not stale:
+                    return False
+                # 窗口内已全部下完：把下载范围放到文件末尾，避免整个任务停转
+                try:
+                    win_done = all(h.have_piece(q) for q in range(p0, p1 + 1))
+                except Exception:
+                    win_done = False
+                if win_done:
+                    win_last = p_last
+                try:
+                    if not h.status().sequential_download:
+                        h.set_sequential_download(True)
+                except Exception:
+                    pass
+                # 清掉旧窗口（可能是别的文件/别的读位置）遗留的 deadline，否则会一直抢窗口外的块
+                old = st
+                if old is not None:
+                    for q in range(old.get("p0", 0), old.get("p1", -1) + 1):
+                        if q < p0 or q > p1:
+                            try:
+                                h.reset_piece_deadline(q)
+                            except Exception:
+                                pass
+                prios = [0] * n
+                for q in range(cut, win_last + 1):
+                    prios[q] = 7
+                if self._set_piece_priorities(h, prios):
+                    applied = True
+                for j, q in enumerate(range(p0, min(p0 + 9, p1 + 1))):
+                    try:
+                        h.set_piece_deadline(q, 1000 + 200 * j)
+                    except Exception:
+                        break
+                self._read_win[k] = {"idx": idx, "p0": p0, "p1": p1,
+                                     "cut": cut, "win_last": win_last,
+                                     "t_apply": now}
+            if applied:
+                self._log_read_window(key, h, p0, p1, cut)
+            return applied
+        except Exception as e:
+            log.debug("prioritize_read 失败：%s", e)
+            return False
+
+    def release_read(self, key) -> bool:
+        """所有 HTTP 读连接都断了：清 deadline，把分片恢复默认优先级（不再卡下载）。"""
+        k = str(key)
+        try:
+            with self._prio_lock:
+                st = self._read_win.pop(k, None)
+                self._read_call.pop(k, None)
+                cached = self._read_restore.pop(k, None)
+            if st is None:
+                return False
+            it = self.get(k)
+            if not it:
+                return False
+            h = it["h"]
+            ti = h.torrent_file()
+            if ti is None:
+                return False
+            try:
+                h.clear_piece_deadlines()
+            except Exception:
+                pass
+            if cached is not None and len(cached[1]) == ti.num_pieces():
+                prios = cached[1]
+            else:
+                prios = [4] * ti.num_pieces()
+            got = self._set_piece_priorities(h, prios)
+            if got:
+                log.info("读指针优先 释放 %s：恢复分片默认优先级", k[:8])
+            return got
+        except Exception:
+            return False
+
+    def _log_read_window(self, key, h, p0, p1, cut):
+        try:
+            st = h.status()
+            try:
+                seq = bool(st.sequential_download)
+            except Exception:
+                seq = None
+            try:
+                p0_prio = int(h.piece_priority(p0))
+            except Exception:
+                p0_prio = -1
+            try:
+                has = bool(h.have_piece(p0))
+            except Exception:
+                has = False
+            try:
+                peers = int(st.num_peers)
+            except Exception:
+                peers = 0
+            log.info("读指针优先 %s 顺序=%s cut=%d p0=%d p1=%d 该片优先级=%s 已下=%s peers=%s dl=%s st=%s",
+                     str(key)[:8], seq, cut, p0, p1, p0_prio, has, peers,
+                     human_rate(getattr(st, "download_rate", 0)),
+                     STATE_NAME.get(getattr(st, "state", -1), "?"))
+        except Exception:
+            pass
+
+    def log_holes(self, key, idx):
+        """把该文件还缺的分片压缩成区间打日志（同一 key+idx 60s 最多一次）。"""
+        try:
+            k = str(key)
+            now = time.time()
+            with self._prio_lock:
+                last = self._holes_last.get((k, int(idx)))
+                if last is not None and now - last < 60.0:
+                    return
+                self._holes_last[(k, int(idx))] = now
+            it, h, ti, fs, _path = self.file_abs(k, idx)
+            n = ti.num_pieces()
+            piece_len = ti.piece_length()
+            fsize = fs.file_size(idx)
+            foff = fs.file_offset(idx)
+            if n <= 0 or piece_len <= 0 or fsize <= 0:
+                return
+            first = max(0, foff // piece_len)
+            last = min(n - 1, (foff + fsize - 1) // piece_len)
+            missing = [q for q in range(first, last + 1) if not h.have_piece(q)]
+            total = last - first + 1
+            if not missing:
+                log.info("缺片 0 片 / %d 共约 0MB：无缺失", total)
+                return
+            miss_bytes = 0
+            for q in missing:
+                lo = max(foff, q * piece_len)
+                hi = min(foff + fsize, (q + 1) * piece_len)
+                miss_bytes += max(0, hi - lo)
+            log.info("缺片 %d 片 / %d 共约 %dMB：%s",
+                     len(missing), total, miss_bytes // (1024 * 1024),
+                     piece_runs(missing))
+        except Exception as e:
+            log.info("缺片统计失败：%s", e)
+
+    def read_status(self, key) -> dict:
+        """给播放器状态条用的只读快照（不建会话、不阻塞等片）。"""
+        out = {"rate": 0, "peers": 0, "seeds": 0, "progress": 0.0,
+               "state": "", "p0": -1, "window": 0}
+        try:
+            k = str(key)
+            c = self.cached(k) or {}
+            if c:
+                out["rate"] = int(c.get("rate") or 0)
+                out["peers"] = int(c.get("peers") or 0)
+                out["seeds"] = int(c.get("seeds") or 0)
+                out["progress"] = float(c.get("progress") or 0)
+                out["state"] = str(c.get("state") or "")
+            with self._prio_lock:
+                st = self._read_win.get(k)
+            if st:
+                out["p0"] = int(st.get("p0", -1))
+                out["window"] = int(st.get("win_last", 0)) - int(st.get("cut", 0)) + 1
+        except Exception:
+            pass
+        return out
+
+    def wait_piece(self, h, ti, piece, idle_timeout=45.0, hard_timeout=600.0,
+                   should_stop=None, prio_cb=None):
         piece_len = ti.piece_length()
         t0 = time.time()
         last_done = -1
         last_move = time.time()
+        last_gone = 0.0
         while True:
+            # 播放器已经断开就别再等这块（否则僵尸连接会一直占着下载窗口）
+            if should_stop is not None:
+                now = time.time()
+                if now - last_gone >= 0.7:
+                    last_gone = now
+                    try:
+                        if should_stop():
+                            return False
+                    except Exception:
+                        pass
             try:
                 if h.have_piece(piece):
                     return True
@@ -713,6 +1034,12 @@ class Engine:
                 return False
             if time.time() - t0 > hard_timeout:
                 return False
+            # 每轮重新确认读位置（节流在 prioritize_read 内部），窗口不会停在旧位置
+            if prio_cb is not None:
+                try:
+                    prio_cb()
+                except Exception:
+                    pass
             for k in range(piece, piece + 8):
                 try:
                     h.set_piece_deadline(k, 1200 + (k - piece) * 400)
@@ -720,8 +1047,13 @@ class Engine:
                     break
             time.sleep(0.12)
 
-    def read_stream(self, key, idx, start, length):
-        """从文件 start 处读 length 字节，未下载的部分阻塞等待 —— 边下边播的关键"""
+    def read_stream(self, key, idx, start, length, should_stop=None):
+        """从文件 start 处读 length 字节，未下载的部分阻塞等待 —— 边下边播的关键。
+
+        should_stop：可选回调（HTTP 连接断开检测），返回 True 时立刻停止等片，
+        避免僵尸连接把下载窗口固定在旧读位置。每次进入生成器都会按读位置
+        prioritize_read，并在每个等待轮次里随读指针移动窗口。
+        """
         it, h, ti, fs, path = self.file_abs(key, idx)
         foff = fs.file_offset(idx)
         piece_len = ti.piece_length()
@@ -729,44 +1061,78 @@ class Engine:
         def gen():
             pos = start
             end = start + length
-            if sys.platform == "darwin":
-                # macOS：刚开始播放时文件可能还没被 libtorrent 创建，等一会儿再打开，
-                # 否则 HTTP 会立刻返回空 body，mpv 收到 0 字节就直接放弃。
+            self._read_enter(key)
+            try:
+                # 第一块之前先按起点设好下载窗口，并打一次缺片分布（内部 60s 节流）
+                try:
+                    self.prioritize_read(key, idx, start)
+                except Exception:
+                    pass
+                try:
+                    self.log_holes(key, idx)
+                except Exception:
+                    pass
+
+                def tick_prio():
+                    self.prioritize_read(key, idx, pos)
+
+                def wait_one(p):
+                    return self.wait_piece(h, ti, p, should_stop=should_stop,
+                                           prio_cb=tick_prio)
+
                 f = None
-                t_open = time.time()
-                while f is None:
+                if sys.platform == "darwin":
+                    # macOS：刚开始播放时文件可能还没被 libtorrent 创建，等一会儿再打开，
+                    # 否则 HTTP 会立刻返回空 body，mpv 收到 0 字节就直接放弃。
+                    t_open = time.time()
+                    while f is None:
+                        try:
+                            f = open(path, "rb")
+                        except OSError:
+                            if time.time() - t_open > 60:
+                                return
+                            if should_stop is not None:
+                                try:
+                                    if should_stop():
+                                        return
+                                except Exception:
+                                    pass
+                            time.sleep(0.15)
+                else:
                     try:
                         f = open(path, "rb")
-                    except OSError:
-                        if time.time() - t_open > 60:
-                            return
-                        time.sleep(0.15)
-            else:
-                try:
-                    f = open(path, "rb")
-                except Exception:
-                    return
-            with f:
-                idle = 0.0
-                while pos < end:
-                    p = (foff + pos) // piece_len
-                    if not self.wait_piece(h, ti, p):
+                    except Exception:
                         return
-                    n = int(min(piece_len - ((foff + pos) % piece_len),
-                                end - pos, 4 * 1024 * 1024))
-                    if n <= 0:
-                        return
-                    f.seek(pos)
-                    data = f.read(n)
-                    if data:
-                        pos += len(data)
-                        idle = 0.0
-                        yield data
-                    else:
-                        idle += 0.15
-                        if idle > 45:
+                with f:
+                    idle = 0.0
+                    while pos < end:
+                        if should_stop is not None:
+                            try:
+                                if should_stop():
+                                    return
+                            except Exception:
+                                pass
+                        p = (foff + pos) // piece_len
+                        if not wait_one(p):
                             return
-                        time.sleep(0.15)
+                        n = int(min(piece_len - ((foff + pos) % piece_len),
+                                    end - pos, 4 * 1024 * 1024))
+                        if n <= 0:
+                            return
+                        f.seek(pos)
+                        data = f.read(n)
+                        if data:
+                            pos += len(data)
+                            idle = 0.0
+                            yield data
+                        else:
+                            idle += 0.15
+                            if idle > 45:
+                                return
+                            time.sleep(0.15)
+            finally:
+                # 连接结束/生成器被 close：恢复分片默认优先级，别让下载一直卡在旧窗口
+                self._read_exit(key)
 
         return gen()
 

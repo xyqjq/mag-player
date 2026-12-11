@@ -2,6 +2,8 @@ package com.magnet.cinema.standalone;
 
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ActivityInfo;
+import android.content.res.Configuration;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -9,12 +11,18 @@ import android.os.Looper;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
@@ -87,6 +95,15 @@ public class PlayerActivity extends AppCompatActivity {
     private long pendingResumeMs = 0;   // 上次看到哪儿了，READY 后跳过去
     private boolean resumedOnce = false;
 
+    // 横竖屏切换 + 安全区适配
+    private static final String PREF_ORIENT = "player_orient";
+    private TextView btnOrient;
+    private View panelScroll;
+    private int topBarBaseTop;
+    private int waitBaseTop;
+    private int toastBaseTop;
+    private int panelBasePadBottom;
+
     private final ActivityResultLauncher<String[]> picker =
             registerForActivityResult(new ActivityResultContracts.OpenDocument(), uri -> {
                 if (uri != null) loadSubtitleUri(uri);
@@ -140,6 +157,8 @@ public class PlayerActivity extends AppCompatActivity {
         panel = findViewById(R.id.panel);
         btnSpeed = findViewById(R.id.btnSpeed);
         topBar = findViewById(R.id.topBar);
+        btnOrient = findViewById(R.id.btnOrient);
+        panelScroll = findViewById(R.id.panelScroll);
         findViewById(R.id.btnFs).setOnClickListener(v -> toggleFullscreen());
         // 点画面出播放控制条时，顶栏跟着一起出现；控制条自动隐藏时一起收起
         playerView.setControllerVisibilityListener(
@@ -150,12 +169,22 @@ public class PlayerActivity extends AppCompatActivity {
                     }
                 });
 
+        // 顶部/底部控件避开刘海、状态栏、手势条；竖屏时面板高度按屏幕高度调整
+        setupInsets();
+        updatePanelHeight();
+        // 恢复上次锁定的横竖屏；没有记录就跟随系统
+        applySavedOrientation();
+        syncOrientButton();
+
         loadPrefs();
         applySubtitleStyle();
 
         findViewById(R.id.btnBack).setOnClickListener(v -> finish());
         findViewById(R.id.btnPanel).setOnClickListener(v ->
-                panel.setVisibility(panel.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE));
+                setPanelOpen(panel.getVisibility() != View.VISIBLE));
+
+        // 横竖屏切换：记忆上次选择，没选过就跟随系统
+        btnOrient.setOnClickListener(v -> toggleOrientation());
 
         // P2-13：双击左右半屏快进/快退 10 秒；长按 2 倍速；锁屏键防误触
         findViewById(R.id.btnLock).setOnClickListener(v -> setLocked(!locked));
@@ -191,7 +220,7 @@ public class PlayerActivity extends AppCompatActivity {
                         return true;
                     }
                 });
-        findViewById(R.id.btnClosePanel).setOnClickListener(v -> panel.setVisibility(View.GONE));
+        findViewById(R.id.btnClosePanel).setOnClickListener(v -> setPanelOpen(false));
         findViewById(R.id.btnSub).setOnClickListener(v -> {
             try {
                 picker.launch(new String[]{"application/octet-stream", "text/plain", "*/*"});
@@ -1132,7 +1161,7 @@ public class PlayerActivity extends AppCompatActivity {
     private void setLocked(boolean on) {
         locked = on;
         if (on) {
-            panel.setVisibility(android.view.View.GONE);
+            setPanelOpen(false);
             playerView.setUseController(false);
             findViewById(R.id.topBar).setVisibility(android.view.View.GONE);
             toast("已锁定：长按画面 0.6 秒解锁");
@@ -1465,27 +1494,189 @@ public class PlayerActivity extends AppCompatActivity {
     private void toggleFullscreen() {
         fsMode = !fsMode;
         android.view.Window w = getWindow();
-        android.view.View decor = w.getDecorView();
         if (fsMode) {
             w.addFlags(android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN);
-            decor.setSystemUiVisibility(
-                    android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                            | android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                            | android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                            | android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                            | android.view.View.SYSTEM_UI_FLAG_FULLSCREEN
-                            | android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+            setSystemBarsHidden(true);
             topBar.setVisibility(android.view.View.GONE);
-            panel.setVisibility(android.view.View.GONE);
+            setPanelOpen(false);
             playerView.setControllerShowTimeoutMs(3000);
             playerView.showController();
             toast("全屏播放中：点画面出按钮，按返回键退出全屏");
         } else {
             w.clearFlags(android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN);
-            decor.setSystemUiVisibility(android.view.View.SYSTEM_UI_FLAG_VISIBLE);
+            setSystemBarsHidden(false);
             topBar.setVisibility(android.view.View.VISIBLE);
             playerView.hideController();
         }
+    }
+
+    /** 隐藏/恢复系统栏；内容本身铺满整屏，靠 insets 让控件避开安全区 */
+    private void setSystemBarsHidden(boolean hidden) {
+        WindowInsetsControllerCompat c = WindowCompat.getInsetsController(getWindow(),
+                getWindow().getDecorView());
+        c.setSystemBarsBehavior(
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+        if (hidden) {
+            c.hide(WindowInsetsCompat.Type.systemBars());
+        } else {
+            c.show(WindowInsetsCompat.Type.systemBars());
+        }
+    }
+
+    // ---------------- 横竖屏切换 / 安全区适配 ----------------
+
+    /** 内容铺满整屏（视频画到系统栏后面），顶部/底部控件按安全区 insets 内缩 */
+    private void setupInsets() {
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+        final View decor = getWindow().getDecorView();
+        ViewGroup.MarginLayoutParams tlp = (ViewGroup.MarginLayoutParams) topBar.getLayoutParams();
+        topBarBaseTop = tlp.topMargin;
+        ViewGroup.MarginLayoutParams wlp =
+                (ViewGroup.MarginLayoutParams) waitStatus.getLayoutParams();
+        waitBaseTop = wlp.topMargin;
+        ViewGroup.MarginLayoutParams tstlp =
+                (ViewGroup.MarginLayoutParams) toastView.getLayoutParams();
+        toastBaseTop = tstlp.topMargin;
+        panelBasePadBottom = panel.getPaddingBottom();
+        ViewCompat.setOnApplyWindowInsetsListener(decor, (v, insets) -> {
+            Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars()
+                    | WindowInsetsCompat.Type.displayCutout());
+            setTopMargin(topBar, topBarBaseTop + bars.top);
+            setTopMargin(waitStatus, waitBaseTop + bars.top);
+            setTopMargin(toastView, toastBaseTop + bars.top);
+            panel.setPadding(panel.getPaddingLeft(), panel.getPaddingTop(),
+                    panel.getPaddingRight(), panelBasePadBottom + bars.bottom);
+            return insets;
+        });
+        ViewCompat.requestApplyInsets(decor);
+        Diag.i("Player", "insets listener installed");
+    }
+
+    private void setTopMargin(View v, int top) {
+        if (v == null) return;
+        ViewGroup.LayoutParams lp = v.getLayoutParams();
+        if (!(lp instanceof ViewGroup.MarginLayoutParams)) return;
+        ViewGroup.MarginLayoutParams m = (ViewGroup.MarginLayoutParams) lp;
+        if (m.topMargin == top) return;
+        m.topMargin = top;
+        v.setLayoutParams(m);
+    }
+
+    /** 竖屏时面板最多占屏幕高度一半，避免把视频全挡住；横屏收窄到 210dp */
+    private void updatePanelHeight() {
+        if (panelScroll == null) return;
+        boolean portrait = getResources().getConfiguration().orientation
+                == Configuration.ORIENTATION_PORTRAIT;
+        float density = getResources().getDisplayMetrics().density;
+        int minH = (int) (160 * density);
+        int h = portrait
+                ? (int) (getResources().getDisplayMetrics().heightPixels * 0.45f)
+                : (int) (210 * density);
+        if (h < minH) h = minH;
+        ViewGroup.LayoutParams lp = panelScroll.getLayoutParams();
+        if (lp != null && lp.height != h) {
+            lp.height = h;
+            panelScroll.setLayoutParams(lp);
+        }
+        Diag.i("Player", "panel height=" + h + " portrait=" + portrait);
+        // 面板开着时把高度/位置跟着刷一遍（转屏后不能还压在控制条上）
+        if (panel != null && panel.getVisibility() == View.VISIBLE) setPanelOpen(true);
+    }
+
+    /** 开/收底部面板。打开时整体上移，给播放控制条（进度条/时间）留出位置，别把控制条压住 */
+    private void setPanelOpen(boolean open) {
+        if (panel == null) return;
+        panel.setVisibility(open ? View.VISIBLE : View.GONE);
+        ViewGroup.LayoutParams lp = panel.getLayoutParams();
+        if (!(lp instanceof ViewGroup.MarginLayoutParams)) return;
+        boolean portrait = getResources().getConfiguration().orientation
+                == Configuration.ORIENTATION_PORTRAIT;
+        int gap = open
+                ? (int) ((portrait ? 112 : 84) * getResources().getDisplayMetrics().density)
+                : 0;
+        ViewGroup.MarginLayoutParams m = (ViewGroup.MarginLayoutParams) lp;
+        if (m.bottomMargin != gap) {
+            m.bottomMargin = gap;
+            panel.setLayoutParams(m);
+            Diag.i("Player", "panel open=" + open + " bottomMargin=" + gap);
+        }
+    }
+
+    /** 点一下在「锁横屏 / 锁竖屏」之间切换；当前跟随系统时先切到与当前方向相反的一边 */
+    private void toggleOrientation() {
+        int cur = getRequestedOrientation();
+        int actual = getResources().getConfiguration().orientation;
+        int target;
+        if (cur == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE) {
+            target = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
+        } else if (cur == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT) {
+            target = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE;
+        } else if (actual == Configuration.ORIENTATION_LANDSCAPE) {
+            target = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
+        } else {
+            target = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE;
+        }
+        Diag.i("Player", "toggleOrientation cur=" + cur + " actual=" + actual + " -> " + target);
+        try {
+            setRequestedOrientation(target);
+        } catch (Throwable e) {
+            Diag.i("Player", "setRequestedOrientation failed: " + e);
+        }
+        // 记住这次选择，下次进播放页直接应用
+        SharedPreferences.Editor e = Sync.prefs(this).edit();
+        e.putInt(PREF_ORIENT, target);
+        e.apply();
+        syncOrientButton();
+        // 没有真的转屏时（比如本来就是横屏再锁横屏）也把面板高度刷一下
+        h.postDelayed(this::updatePanelHeight, 300);
+    }
+
+    /** 恢复上次锁定的方向；没有记录就保持跟随系统 */
+    private void applySavedOrientation() {
+        int saved = Sync.prefs(this).getInt(PREF_ORIENT,
+                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+        if (saved != ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                && saved != ActivityInfo.SCREEN_ORIENTATION_PORTRAIT) {
+            Diag.i("Player", "orientation follow system, saved=" + saved);
+            return;
+        }
+        Diag.i("Player", "apply saved orientation=" + saved + " current="
+                + getResources().getConfiguration().orientation);
+        try {
+            setRequestedOrientation(saved);
+        } catch (Throwable e) {
+            Diag.i("Player", "apply saved orientation failed: " + e);
+        }
+    }
+
+    /** 按钮文案 = 点一下会锁到的方向：已是横屏锁定时显示「▯ 竖屏」，否则显示「⛶ 横屏」 */
+    private void syncOrientButton() {
+        if (btnOrient == null) return;
+        int cur = getRequestedOrientation();
+        boolean nextLandscape;
+        if (cur == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE) {
+            nextLandscape = false;
+        } else if (cur == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT) {
+            nextLandscape = true;
+        } else {
+            nextLandscape = getResources().getConfiguration().orientation
+                    != Configuration.ORIENTATION_LANDSCAPE;
+        }
+        btnOrient.setText(nextLandscape ? "横屏" : "竖屏");
+        Diag.i("Player", "orient button text=" + btnOrient.getText()
+                + " requested=" + cur);
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        Diag.i("Player", "onConfigurationChanged orientation=" + newConfig.orientation
+                + " requested=" + getRequestedOrientation()
+                + " playing=" + (player != null && player.isPlaying())
+                + " pos=" + (player != null ? player.getCurrentPosition() : -1));
+        syncOrientButton();
+        updatePanelHeight();
+        ViewCompat.requestApplyInsets(getWindow().getDecorView());
     }
 
     @Override
@@ -1572,6 +1763,15 @@ public class PlayerActivity extends AppCompatActivity {
         if (player != null) {
             player.release();
             player = null;
+        }
+        // 退出播放页恢复跟随系统，别把方向锁泄漏给别的界面（下次进页再用偏好恢复）
+        try {
+            if (getRequestedOrientation() != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
+                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+                Diag.i("Player", "onDestroy reset requestedOrientation=UNSPECIFIED");
+            }
+        } catch (Throwable e) {
+            Diag.i("Player", "onDestroy reset orientation failed: " + e);
         }
         super.onDestroy();
     }

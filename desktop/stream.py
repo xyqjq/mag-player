@@ -1,7 +1,9 @@
 """本地流媒体服务：给内嵌播放器一个 http 地址，支持 Range 拖动，未下载的数据会等待补齐。"""
 from __future__ import annotations
 
+import inspect
 import re
+import select
 import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,6 +17,11 @@ RANGE_RE = re.compile(r"bytes=(\d*)-(\d*)")
 class StreamServer:
     def __init__(self, engine, host="127.0.0.1", port=0):
         self.engine = engine
+        # 新版引擎的 read_stream 支持 should_stop（HTTP 断开检测）；老引擎/FakeEngine 不传
+        try:
+            self._rs_has_stop = "should_stop" in inspect.signature(engine.read_stream).parameters
+        except Exception:
+            self._rs_has_stop = False
         self.server = ThreadingHTTPServer((host, port), self._handler())
         self.server.daemon_threads = True
         self.host, self.port = self.server.server_address[0], self.server.server_address[1]
@@ -27,12 +34,28 @@ class StreamServer:
 
     def _handler(self):
         engine = self.engine
+        has_stop = self._rs_has_stop
 
         class H(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
 
             def log_message(self, *a):
                 pass
+
+            def _client_gone(self) -> bool:
+                """不动缓冲区探一下客户端是否已断开：断开就停止等片，别占着下载窗口。"""
+                sock = getattr(self, "connection", None)
+                if sock is None:
+                    return True
+                try:
+                    r, _, _ = select.select([sock], [], [], 0)
+                    if not r:
+                        return False
+                    return sock.recv(1, socket.MSG_PEEK) == b""
+                except (BlockingIOError, InterruptedError, socket.timeout):
+                    return False
+                except OSError:
+                    return True
 
             def _resolve(self):
                 path = unquote(urlparse(self.path).path)
@@ -104,7 +127,11 @@ class StreamServer:
                 self.end_headers()
                 gen = None
                 try:
-                    gen = engine.read_stream(key, idx, start, length)
+                    if has_stop:
+                        gen = engine.read_stream(key, idx, start, length,
+                                                 should_stop=self._client_gone)
+                    else:
+                        gen = engine.read_stream(key, idx, start, length)
                     for chunk in gen:
                         self.wfile.write(chunk)
                 except (BrokenPipeError, ConnectionResetError, socket.error):
