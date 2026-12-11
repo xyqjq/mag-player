@@ -1,13 +1,13 @@
 {
-  "version": "2.6.1",
-  "desktop_version": "2.5.1",
+  "version": "2.6.2",
+  "desktop_version": "2.6.2",
   "desktop": "",
-  "apk": "https://gitee.com/xyqjq/mag-player/releases/download/v2.6.1/mag-player-2.6.1.apk",
-  "apk_backup": "https://github.com/xyqjq/mag-player/releases/download/v2.6.1/mag-player-2.6.1.apk",
-  "pc": "https://github.com/xyqjq/mag-player/releases/download/v2.6.1/mag-player-2.6.1-src.zip",
-  "pc_backup": "https://gitee.com/xyqjq/mag-player/archive/refs/tags/v2.6.1.zip",
-  "notes": "2.6.1：边下边播继续修。下载顺序现在跟着播放位置走：拖动或续播会立刻把该段分片提到最前，并只下载播放窗口附近（包括顺序下载开关真正生效）。缺片时不再无限干等：8 秒拿不到就断开或回 503，让播放器带着进度重试。卡住时播放页顶部会说明原因（正在补 xKB/s、n 个源，或暂时没有可用来源）。内置 tracker 从 6 个扩到 18 个并自动补进已有任务，对端少时强制重新 announce。播放器关闭后旧连接不再抢占下载优先级，退出播放恢复整包下载。另新增 debug 包诊断日志便于反馈问题。",
-  "apk_sha256": "ddbbc99f05ab22199ed6b752ae186943381d895c599dcd8824e71e5e12510d6a",
-  "mac": "https://gitee.com/xyqjq/mag-player/releases/download/v2.5.3/MagPlayer-2.5.3.dmg",
-  "mac_backup": "https://github.com/xyqjq/mag-player/releases/download/v2.5.3/MagPlayer-2.5.3.dmg"
+  "apk": "https://gitee.com/xyqjq/mag-player/releases/download/v2.6.2/mag-player-2.6.2.apk",
+  "apk_backup": "https://github.com/xyqjq/mag-player/releases/download/v2.6.2/mag-player-2.6.2.apk",
+  "pc": "https://github.com/xyqjq/mag-player/releases/download/v2.6.2/mag-player-2.6.2-src.zip",
+  "pc_backup": "https://gitee.com/xyqjq/mag-player/archive/refs/tags/v2.6.2.zip",
+  "notes": "2.6.2：播放体验继续优化。：安卓 - 播放控制条重做：进度条加粗，拖动时浮层显示该时间点「已缓存 / 需下载」，松手直接到拖动位置 - 顶栏新增 横屏 / 竖屏 切换：播放中切换不重载、位置不丢，并记住上次选择（下次进播放页自动应用） - 字幕与设置面板整体上移，不再压住进度条；竖屏面板占 45% 屏高、横屏 210dp，内容可滚动 - 顶栏按钮改为纯文字，避免部分机型符号显示成方框：桌面 - 边下边播改为按播放位置优先下载：拖动或续播会立刻把新位置附近的分片提到最前，窗口外暂停下载，拖动响应明显变快 - 卡住时顶部提示条说明原因（正在补 xKB/s、n 个源；没连上 peer 会单独提示） - 设置页按安卓端样式重排为卡片分区：网络与下载 / 播放 / TRACKER / 多设备同步 / 其它 - 主界面空任务引导、任务状态颜色、表格交互细节优化",
+  "apk_sha256": "d0d49d51d2046e2ce3152559a950ef2d6f5ae14cc18c5df21456f2b819ba5436",
+  "mac": "https://gitee.com/xyqjq/mag-player/releases/download/v2.6.2/MagPlayer-2.6.2.dmg",
+  "mac_backup": "https://github.com/xyqjq/mag-player/releases/download/v2.6.2/MagPlayer-2.6.2.dmg"
 }
